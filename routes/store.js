@@ -215,6 +215,10 @@ router.get("/menu", (_req, res) => {
  */
 router.get("/catalog", async (req, res) => {
   const { getOrCompute } = require("../lib/responseCache");
+  const {
+    getReservedQtyMap,
+    applyAvailableToCatalogItems,
+  } = require("../lib/storeInventoryReserve");
   // Ignore cache-buster / analytics keys so shoppers share one catalog entry
   const q = { ...(req.query || {}) };
   delete q._;
@@ -246,9 +250,15 @@ router.get("/catalog", async (req, res) => {
       return { status: 200, body: payload };
     });
 
+    const reservedMap = await getReservedQtyMap();
+    const body = {
+      ...cached.body,
+      data: applyAvailableToCatalogItems(cached.body?.data || [], reservedMap),
+    };
+
     res.set("X-Cache", cached.cache);
     res.set("Cache-Control", "public, max-age=20, stale-while-revalidate=45");
-    res.status(cached.status).json(cached.body);
+    res.status(cached.status).json(body);
   } catch (error) {
     console.error("Store catalog error:", error);
     res.status(500).json({ success: false, message: "Failed to load catalog" });
@@ -325,7 +335,12 @@ router.get("/collections/:slug", async (req, res) => {
       };
       delete mergedQuery.withProducts;
       const catalog = await queryCatalog(mergedQuery);
-      payload.data.products = catalog.items;
+      const {
+        getReservedQtyMap,
+        applyAvailableToCatalogItems,
+      } = require("../lib/storeInventoryReserve");
+      const reservedMap = await getReservedQtyMap();
+      payload.data.products = applyAvailableToCatalogItems(catalog.items, reservedMap);
       payload.data.pagination = catalog.pagination;
       payload.data.priceStats = catalog.priceStats;
       payload.data.appliedFilters = catalog.params;
@@ -356,7 +371,17 @@ router.get("/products/:slug", async (req, res) => {
     if (!product) {
       return res.status(404).json({ success: false, message: "Product not found" });
     }
-    res.json({ success: true, data: product });
+    const {
+      getReservedQtyMap,
+      applyAvailableToProductDoc,
+    } = require("../lib/storeInventoryReserve");
+    const reservedMap = await getReservedQtyMap();
+    const plain =
+      product && typeof product.toObject === "function" ? product.toObject() : product;
+    res.json({
+      success: true,
+      data: applyAvailableToProductDoc(plain, reservedMap),
+    });
   } catch (error) {
     res.status(500).json({ success: false, message: "Failed to load product" });
   }
@@ -596,17 +621,23 @@ router.post("/orders", optionalStoreAuth, async (req, res) => {
       stockDecremented: true,
     });
 
-    // Clear saved cart after successful order
-    if (customerId) {
-      try {
-        const cart = await StoreCart.findOne({ customerId });
+    // Clear saved cart after successful order (releases soft reservations)
+    try {
+      const guestId = String(req.headers["x-guest-id"] || "").trim();
+      const cartOwner = customerId
+        ? { customerId }
+        : guestId
+          ? { guestId }
+          : null;
+      if (cartOwner) {
+        const cart = await StoreCart.findOne(cartOwner);
         if (cart) {
           cart.items = [];
           await cart.save();
         }
-      } catch (_e) {
-        /* ignore cart clear errors */
       }
+    } catch (_e) {
+      /* ignore cart clear errors */
     }
 
     const { createOrderPaymentToken } = require("../lib/paymentSecurity");

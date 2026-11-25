@@ -481,6 +481,7 @@ function normalizeCartItems(raw = []) {
       unitMrp: Number(item?.unitMrp) || 0,
       qty: Math.max(1, Math.min(99, Number(item?.qty) || 1)),
       maxQty: Number(item?.maxQty) || 99,
+      reservedAt: item?.reservedAt ? String(item.reservedAt) : undefined,
     }))
     .filter((item) => item.productId && item.title);
 }
@@ -517,18 +518,16 @@ router.put("/cart", optionalStoreAuth, async (req, res) => {
       });
     }
     const items = normalizeCartItems(req.body?.items);
-    let cart = await StoreCart.findOne(owner);
-    if (cart) {
-      cart.items = items;
-      await cart.save();
-    } else {
-      cart = await StoreCart.create({ ...owner, items });
-    }
+    const {
+      saveCartWithReservationCap,
+    } = require("../lib/storeInventoryReserve");
+    const saved = await saveCartWithReservationCap({ owner, items });
     res.json({
       success: true,
       data: {
-        items: cart.items || items,
-        updatedAt: cart.updatedAt || null,
+        items: saved.items || [],
+        updatedAt: saved.updatedAt || null,
+        evictions: saved.evictions || [],
       },
     });
   } catch (error) {

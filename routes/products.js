@@ -156,9 +156,8 @@ async function purgeProductCompletely(product, { actor, actorEmail, note = "Prod
 function normalizeProductPayload(body = {}) {
   const title = String(body.title || "").trim();
   const sku = String(body.sku || "").trim();
-  // Prefer SKU in the public URL (/product/{sku}) when available
-  const slugSource = sku || String(body.slug || "").trim() || title;
-  const slug = slugify(slugSource);
+  // Slug is its own field (like title) — never derived from SKU/name on save
+  const slug = slugify(String(body.slug || "").trim());
   const intentions = Array.isArray(body.intentions)
     ? body.intentions.filter((item) => INTENTIONS.includes(item))
     : [];
@@ -668,10 +667,13 @@ router.post("/", async (req, res) => {
     if (!payload.title) {
       return res.status(400).json({ success: false, message: "Title is required" });
     }
+    if (!payload.slug) {
+      return res.status(400).json({ success: false, message: "Slug is required" });
+    }
 
     const existing = await Product.findOne({ slug: payload.slug });
     if (existing) {
-      payload.slug = `${payload.slug}-${Date.now().toString().slice(-4)}`;
+      return res.status(400).json({ success: false, message: "Slug already in use" });
     }
 
     const { actor, actorEmail } = actorFrom(req);
@@ -871,6 +873,9 @@ router.put("/:id", async (req, res) => {
     const payload = normalizeProductPayload({ ...product.toObject(), ...req.body });
     if (!payload.title) {
       return res.status(400).json({ success: false, message: "Title is required" });
+    }
+    if (!payload.slug) {
+      return res.status(400).json({ success: false, message: "Slug is required" });
     }
 
     const slugOwner = await Product.findOne({ slug: payload.slug, _id: { $ne: product._id } });

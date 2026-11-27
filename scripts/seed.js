@@ -57,7 +57,7 @@ async function seedStoreExtras() {
       title: "Shop by Intention",
       subtitle: "Wealth · Peace · Protection · Health",
       ctaLabel: "Explore",
-      ctaHref: "/intention/Wealth",
+      ctaHref: "/intention/wealth",
       sortOrder: 2,
       isActive: true,
     },

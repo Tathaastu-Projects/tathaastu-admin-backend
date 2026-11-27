@@ -1649,7 +1649,7 @@ router.get("/content/home", async (req, res) => {
           intentions: INTENTIONS.map((name) => ({
             id: name,
             label: name === "Relationship" ? "Love" : name,
-            href: `/intention/${name}`,
+            href: `/intention/${name.toLowerCase()}`,
             color: intentionMeta[name]?.color || "#2F4F3E",
             icon: intentionMeta[name]?.icon || "spark",
           })),
@@ -4068,7 +4068,7 @@ router.post("/admin/cms/seed", async (_req, res) => {
         title: "Shop by Intention",
         subtitle: "Wealth · Peace · Protection · Health",
         ctaLabel: "Explore",
-        ctaHref: "/intention/Wealth",
+        ctaHref: "/intention/wealth",
         sortOrder: 2,
       },
     ];

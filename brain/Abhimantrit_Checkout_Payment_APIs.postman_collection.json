@@ -1,0 +1,216 @@
+{
+  "info": {
+    "_postman_id": "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
+    "name": "Abhimantrit Checkout Payment APIs",
+    "description": "Same checkout APIs as Abhimantrit website. Set productId from Catalog, then Create Order Online, then Initiate.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    { "key": "baseUrl", "value": "https://storebackend.abhimantritstore.com/api" },
+    { "key": "productId", "value": "REPLACE_PRODUCT_ID" },
+    { "key": "variantId", "value": "" },
+    { "key": "storeOrderId", "value": "" },
+    { "key": "orderNumber", "value": "" },
+    { "key": "paymentToken", "value": "" },
+    { "key": "customerName", "value": "Rahul Sharma" },
+    { "key": "customerPhone", "value": "9876543210" },
+    { "key": "customerEmail", "value": "rahul@example.com" },
+    { "key": "couponCode", "value": "" }
+  ],
+  "item": [
+    {
+      "name": "0 Catalog",
+      "item": [
+        {
+          "name": "GET Catalog",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/store/catalog?page=1&limit=20",
+            "description": "Copy a listed product _id into collection variable productId."
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "1 Validate Coupon",
+      "item": [
+        {
+          "name": "POST Validate Coupon",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"code\": \"WELCOME10\",\n  \"subtotal\": 1999\n}"
+            },
+            "url": "{{baseUrl}}/store/coupons/validate",
+            "description": "Optional. Request fields: code, subtotal."
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "2 Create Order",
+      "item": [
+        {
+          "name": "POST Create Order ONLINE",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "var json = pm.response.json();",
+                  "if (json && json.success && json.data) {",
+                  "  if (json.data.id) pm.collectionVariables.set('storeOrderId', String(json.data.id));",
+                  "  if (json.data.orderNumber) pm.collectionVariables.set('orderNumber', String(json.data.orderNumber));",
+                  "  if (json.data.paymentToken) pm.collectionVariables.set('paymentToken', String(json.data.paymentToken));",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"paymentMethod\": \"online\",\n  \"customer\": {\n    \"name\": \"{{customerName}}\",\n    \"phone\": \"{{customerPhone}}\",\n    \"email\": \"{{customerEmail}}\"\n  },\n  \"shippingAddress\": {\n    \"line1\": \"12 MG Road\",\n    \"line2\": \"Near Temple\",\n    \"city\": \"Delhi\",\n    \"state\": \"Delhi\",\n    \"pincode\": \"110001\",\n    \"country\": \"India\"\n  },\n  \"items\": [\n    {\n      \"productId\": \"{{productId}}\",\n      \"variantId\": null,\n      \"quantity\": 1\n    }\n  ],\n  \"couponCode\": \"\",\n  \"notes\": \"Please call before delivery\"\n}"
+            },
+            "url": "{{baseUrl}}/store/orders",
+            "description": "Required first step. Saves storeOrderId, orderNumber, paymentToken. Fields: paymentMethod, customer(name,phone,email), shippingAddress(line1,line2,city,state,pincode,country), items(productId,variantId,quantity), couponCode, notes."
+          },
+          "response": []
+        },
+        {
+          "name": "POST Create Order ONLINE with variant",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "var json = pm.response.json();",
+                  "if (json && json.success && json.data) {",
+                  "  if (json.data.id) pm.collectionVariables.set('storeOrderId', String(json.data.id));",
+                  "  if (json.data.orderNumber) pm.collectionVariables.set('orderNumber', String(json.data.orderNumber));",
+                  "  if (json.data.paymentToken) pm.collectionVariables.set('paymentToken', String(json.data.paymentToken));",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"paymentMethod\": \"online\",\n  \"customer\": {\n    \"name\": \"{{customerName}}\",\n    \"phone\": \"{{customerPhone}}\",\n    \"email\": \"{{customerEmail}}\"\n  },\n  \"shippingAddress\": {\n    \"line1\": \"12 MG Road\",\n    \"line2\": \"Near Temple\",\n    \"city\": \"Delhi\",\n    \"state\": \"Delhi\",\n    \"pincode\": \"110001\",\n    \"country\": \"India\"\n  },\n  \"items\": [\n    {\n      \"productId\": \"{{productId}}\",\n      \"variantId\": \"{{variantId}}\",\n      \"quantity\": 2\n    }\n  ],\n  \"couponCode\": \"{{couponCode}}\",\n  \"notes\": \"\"\n}"
+            },
+            "url": "{{baseUrl}}/store/orders",
+            "description": "Use when product has variants. Set variantId and optional couponCode."
+          },
+          "response": []
+        },
+        {
+          "name": "POST Create Order COD",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "var json = pm.response.json();",
+                  "if (json && json.success && json.data) {",
+                  "  if (json.data.id) pm.collectionVariables.set('storeOrderId', String(json.data.id));",
+                  "  if (json.data.orderNumber) pm.collectionVariables.set('orderNumber', String(json.data.orderNumber));",
+                  "  pm.collectionVariables.set('paymentToken', '');",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"paymentMethod\": \"cod\",\n  \"customer\": {\n    \"name\": \"{{customerName}}\",\n    \"phone\": \"{{customerPhone}}\",\n    \"email\": \"{{customerEmail}}\"\n  },\n  \"shippingAddress\": {\n    \"line1\": \"12 MG Road\",\n    \"line2\": \"Near Temple\",\n    \"city\": \"Delhi\",\n    \"state\": \"Delhi\",\n    \"pincode\": \"110001\",\n    \"country\": \"India\"\n  },\n  \"items\": [\n    {\n      \"productId\": \"{{productId}}\",\n      \"variantId\": null,\n      \"quantity\": 1\n    }\n  ],\n  \"couponCode\": \"\",\n  \"notes\": \"COD order\"\n}"
+            },
+            "url": "{{baseUrl}}/store/orders",
+            "description": "COD only. Do not call initiate after this."
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "3 Initiate Payment",
+      "item": [
+        {
+          "name": "POST Easebuzz Initiate",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"storeOrderId\": \"{{storeOrderId}}\",\n  \"paymentToken\": \"{{paymentToken}}\",\n  \"phone\": \"{{customerPhone}}\"\n}"
+            },
+            "url": "{{baseUrl}}/store/payments/easebuzz/initiate",
+            "description": "Request fields: storeOrderId, paymentToken, phone. Open data.paymentUrl in browser or WebView."
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "4 Cancel Unpaid",
+      "item": [
+        {
+          "name": "POST Cancel Unpaid",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"storeOrderId\": \"{{storeOrderId}}\",\n  \"paymentToken\": \"{{paymentToken}}\",\n  \"phone\": \"{{customerPhone}}\"\n}"
+            },
+            "url": "{{baseUrl}}/store/payments/cancel-unpaid",
+            "description": "Call if initiate fails after create order. Fields: storeOrderId, paymentToken, phone."
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "5 Track Order",
+      "item": [
+        {
+          "name": "GET Track Order",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/store/orders/{{orderNumber}}?phone={{customerPhone}}",
+            "description": "Path: orderNumber. Query: phone."
+          },
+          "response": []
+        }
+      ]
+    }
+  ]
+}

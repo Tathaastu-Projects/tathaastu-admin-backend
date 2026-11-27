@@ -236,8 +236,13 @@ function normalizeProductPayload(body = {}) {
     weightCarat: body.weightCarat === "" || body.weightCarat == null ? null : Number(body.weightCarat),
     weightRatti: body.weightRatti === "" || body.weightRatti == null ? null : Number(body.weightRatti),
     seo: {
-      metaTitle: String(body.seo?.metaTitle || body.title || "").trim(),
-      metaDescription: String(body.seo?.metaDescription || body.shortDescription || "").trim(),
+      // Keep blank if admin left empty — storefront falls back to title / short description
+      metaTitle: String(body.seo?.metaTitle || "").trim(),
+      metaDescription: String(body.seo?.metaDescription || "")
+        .trim()
+        .replace(/<[^>]+>/g, " ")
+        .replace(/\s+/g, " ")
+        .trim(),
     },
     linkedRemedyId: body.linkedRemedyId || null,
     linkedRemedyName: String(body.linkedRemedyName || "").trim(),

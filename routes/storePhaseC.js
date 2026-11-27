@@ -1778,7 +1778,7 @@ function readBannerFields(body, file, defaultKey = HOME_SLIDER_KEY) {
     subtitle,
     category: cat ? cat.id : (category || ""),
     ctaLabel,
-    ctaHref: cat ? cat.href : (body?.ctaHref || (category ? `/shop/${category}` : "/shop")),
+    ctaHref: cat ? cat.href : (body?.ctaHref || (category ? `/${category}` : "/shop")),
     sortOrder: Number.isFinite(sortOrder) ? sortOrder : 0,
     isActive,
   };
@@ -3461,7 +3461,7 @@ async function readScreenToSpace() {
           categorySlug,
           categoryLabel: String(item.categoryLabel || "").trim(),
           categoryHref: categorySlug
-            ? `/shop/${categorySlug}`
+            ? `/${categorySlug}`
             : String(item.categoryHref || "").trim() || "/shop",
           isActive: item.isActive !== false,
         };
@@ -3517,7 +3517,7 @@ router.put("/admin/screen-to-space", async (req, res) => {
         imageUrl: String(item.imageUrl || "").trim(),
         categorySlug,
         categoryLabel: String(item.categoryLabel || "").trim(),
-        categoryHref: categorySlug ? `/shop/${categorySlug}` : "/shop",
+        categoryHref: categorySlug ? `/${categorySlug}` : "/shop",
         isActive: item.isActive !== false,
       };
     });
@@ -3809,7 +3809,7 @@ router.post("/admin/category-banners", (req, res) => {
       const payload = readBannerFields(req.body, req.file, CATEGORY_BANNER_KEY);
       payload.key = CATEGORY_BANNER_KEY;
       payload.category = category;
-      if (!payload.ctaHref) payload.ctaHref = `/shop/${category}`;
+      if (!payload.ctaHref) payload.ctaHref = `/${category}`;
 
       const last = await StoreBanner.findOne({ key: CATEGORY_BANNER_KEY, category }).sort({ sortOrder: -1 }).select("sortOrder").lean();
       if (!payload.sortOrder) payload.sortOrder = (last?.sortOrder || 0) + 1;

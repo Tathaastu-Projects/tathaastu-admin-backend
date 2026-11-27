@@ -18,7 +18,7 @@ c.items = (c.items || []).map((i) => {
   return {
     ...i,
     categorySlug: slug,
-    categoryHref: slug ? `/shop/${slug}` : "/shop",
+    categoryHref: slug ? `/${slug}` : "/shop",
   };
 });
 

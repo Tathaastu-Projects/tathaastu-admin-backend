@@ -209,6 +209,195 @@ router.get("/menu", (_req, res) => {
 });
 
 /**
+ * GET /api/store/filters
+ * One API for all catalog filter keys + currently available values.
+ * Optional: ?category=rudraksha (scopes available values to that category)
+ */
+router.get("/filters", async (req, res) => {
+  const { getOrCompute } = require("../lib/responseCache");
+  const q = { ...(req.query || {}) };
+  delete q._;
+  delete q.t;
+  delete q.cb;
+  const cacheKey = `store:filters:${JSON.stringify(q)}`;
+  const FILTERS_TTL_MS = 60_000;
+
+  try {
+    const cached = await getOrCompute(cacheKey, FILTERS_TTL_MS, async () => {
+      const facetsResult = await queryFacets(q);
+      const facets = facetsResult.facets || {};
+      const sortOptions = facetsResult.sortOptions || Object.keys(SORT_OPTIONS).map((value) => ({
+        value,
+        label: value.replace(/_/g, " "),
+      }));
+
+      const option = (key, label, type, values, extra = {}) => ({
+        key,
+        label,
+        type,
+        values: Array.isArray(values) ? values : [],
+        ...extra,
+      });
+
+      const filters = [
+        option("category", "Category", "multi", facets.category || [], {
+          allowed: CATEGORIES,
+          example: "rudraksha",
+          tip: "Comma-separated for multiple: rudraksha,mala",
+        }),
+        option("intention", "Intention", "multi", facets.intention || [], {
+          allowed: INTENTIONS,
+          example: "Wealth",
+        }),
+        option("zodiac", "Zodiac", "multi", facets.zodiac || [], {
+          allowed: ZODIAC_SIGNS,
+          example: "Aries",
+        }),
+        option("stone", "Stone", "multi", facets.stone || []),
+        option("color", "Color", "multi", facets.color || []),
+        option("shape", "Shape", "multi", facets.shape || []),
+        option("gender", "Gender", "multi", facets.gender || []),
+        option("material", "Material", "multi", facets.material || [], {
+          aliases: ["metal"],
+        }),
+        option("mukhi", "Mukhi / Face", "multi", facets.mukhi || [], {
+          aliases: ["face"],
+          example: "4",
+        }),
+        option("jewelryType", "Jewelry type", "multi", facets.jewelryType || [], {
+          aliases: ["type", "form"],
+        }),
+        option("occasion", "Occasion", "multi", facets.occasion || []),
+        option("planet", "Planet", "multi", facets.planet || []),
+        option("tags", "Tags", "multi", facets.tags || [], {
+          aliases: ["tag"],
+        }),
+        option("origin", "Origin", "multi", facets.origin || []),
+        {
+          key: "minPrice",
+          label: "Min price (INR)",
+          type: "number",
+          range: facets.price || { min: 0, max: 0 },
+          example: facets.price?.min ?? 0,
+        },
+        {
+          key: "maxPrice",
+          label: "Max price (INR)",
+          type: "number",
+          range: facets.price || { min: 0, max: 0 },
+          example: facets.price?.max ?? 0,
+        },
+        {
+          key: "minCarat",
+          label: "Min carat",
+          type: "number",
+          range: facets.weightCarat || { min: null, max: null },
+        },
+        {
+          key: "maxCarat",
+          label: "Max carat",
+          type: "number",
+          range: facets.weightCarat || { min: null, max: null },
+        },
+        {
+          key: "minRatti",
+          label: "Min ratti",
+          type: "number",
+          range: facets.weightRatti || { min: null, max: null },
+        },
+        {
+          key: "maxRatti",
+          label: "Max ratti",
+          type: "number",
+          range: facets.weightRatti || { min: null, max: null },
+        },
+        option("inStock", "In stock", "boolean", [
+          { value: "true", label: "In stock only" },
+          { value: "false", label: "Out of stock only" },
+        ], {
+          relatedFacet: facets.availability || [],
+          example: "true",
+        }),
+        option("onSale", "On sale", "boolean", [
+          { value: "true", label: "On sale" },
+        ], { example: "true" }),
+        option("featured", "Featured", "boolean", [
+          { value: "true", label: "Featured only" },
+        ], { example: "true" }),
+        option("bestSeller", "Best seller", "boolean", [
+          { value: "true", label: "Best sellers only" },
+        ], { example: "true" }),
+        option("isNewArrival", "New arrival", "boolean", [
+          { value: "true", label: "New arrivals only" },
+        ], { example: "true" }),
+        {
+          key: "q",
+          label: "Search",
+          type: "text",
+          example: "mukhi",
+          tip: "Searches title / sku / description",
+        },
+        option("sort", "Sort", "enum", sortOptions, {
+          example: "featured",
+        }),
+        {
+          key: "page",
+          label: "Page",
+          type: "number",
+          default: 1,
+          example: 1,
+        },
+        {
+          key: "limit",
+          label: "Page size",
+          type: "number",
+          default: 24,
+          max: 100,
+          example: 24,
+        },
+        option("includeFacets", "Include facets in catalog", "boolean", [
+          { value: "true", label: "Include facet counts in catalog response" },
+        ], { example: "true" }),
+      ];
+
+      const categoryParam = String(q.category || "").trim();
+      const exampleQuery = [
+        categoryParam ? `category=${encodeURIComponent(categoryParam)}` : "category=rudraksha",
+        "page=1",
+        "limit=24",
+        "sort=featured",
+        "includeFacets=true",
+      ].join("&");
+
+      return {
+        status: 200,
+        body: {
+          success: true,
+          data: {
+            catalogEndpoint: "/api/store/catalog",
+            facetsEndpoint: "/api/store/catalog/facets",
+            currency: "INR",
+            pagination: { page: 1, limit: 24, maxLimit: 100 },
+            sortOptions,
+            filters,
+            available: facets,
+            appliedFilters: facetsResult.params || {},
+            exampleUrl: `/api/store/catalog?${exampleQuery}`,
+          },
+        },
+      };
+    });
+
+    res.set("X-Cache", cached.cache);
+    res.set("Cache-Control", "public, max-age=30, stale-while-revalidate=60");
+    res.status(cached.status).json(cached.body);
+  } catch (error) {
+    console.error("Store filters error:", error);
+    res.status(500).json({ success: false, message: "Failed to load filters" });
+  }
+});
+
+/**
  * GET /api/store/catalog
  * Full collection listing with filters + sorting + pagination.
  * Optional: includeFacets=true

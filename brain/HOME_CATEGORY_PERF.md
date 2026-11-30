@@ -17,3 +17,8 @@
 
 ## Deploy note
 Restart backend (pm2) so peek + home scopes + facet rewrite load, then rebuild/restart storefront.
+
+## Nov 2026 follow-up — section APIs + above-first storefront
+- Public section endpoints: `/content/intention`, `/rashi`, `/category-tiles`, `/featured-finds`, `/screen-to-space`, `/testimonials`, `/faqs`
+- Storefront SSR only `scope=above` + meta; client loads below via `fetchHomeBelowSections()` in parallel
+- See `HOME_SECTION_APIS.md`

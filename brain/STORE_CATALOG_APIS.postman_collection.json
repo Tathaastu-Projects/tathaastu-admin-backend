@@ -1,0 +1,887 @@
+{
+  "info": {
+    "_postman_id": "b8c4e2f1-9a70-4d3e-8f21-6c5a91d0e7ab",
+    "name": "Abhimantrit Store Catalog APIs",
+    "description": "Category list, product list (all filters + pagination), product details.\n\nSet `baseUrl`:\n- Local: `http://localhost:3024/api`\n- Live: `https://storebackend.abhimantritstore.com/api`\n\nPagination is backend-side via `page` + `limit` (max 100).\n\nSort values: featured | best_selling | newest | oldest | title_asc | title_desc | price_asc | price_desc | discount_desc\n\nCategories: crystal-bracelets | rudraksha | crystal-anklets | tumbles | crystal-trees | pyramids | loose-stones | mala | photo-frames | other",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    { "key": "baseUrl", "value": "http://localhost:3024/api" },
+    { "key": "category", "value": "rudraksha" },
+    { "key": "productSlug", "value": "4-mukhi-indonesian-rudraksha-for-wisdom-knowledge" },
+    { "key": "productSku", "value": "A4MIDRDU01" },
+    { "key": "page", "value": "1" },
+    { "key": "limit", "value": "24" },
+    { "key": "sort", "value": "featured" },
+    { "key": "q", "value": "mukhi" },
+    { "key": "minPrice", "value": "500" },
+    { "key": "maxPrice", "value": "5000" },
+    { "key": "intention", "value": "Wealth" },
+    { "key": "zodiac", "value": "Aries" },
+    { "key": "stone", "value": "" },
+    { "key": "color", "value": "" },
+    { "key": "shape", "value": "" },
+    { "key": "gender", "value": "" },
+    { "key": "material", "value": "" },
+    { "key": "mukhi", "value": "4" },
+    { "key": "jewelryType", "value": "" },
+    { "key": "occasion", "value": "" },
+    { "key": "planet", "value": "" },
+    { "key": "tags", "value": "" },
+    { "key": "origin", "value": "" },
+    { "key": "minCarat", "value": "" },
+    { "key": "maxCarat", "value": "" },
+    { "key": "minRatti", "value": "" },
+    { "key": "maxRatti", "value": "" },
+    { "key": "collectionSlug", "value": "rudraksha" }
+  ],
+  "item": [
+    {
+      "name": "1 Category + All Filters",
+      "item": [
+        {
+          "name": "GET All Filters (recommended)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/store/filters",
+              "host": ["{{baseUrl}}"],
+              "path": ["store", "filters"]
+            },
+            "description": "ONE API for every catalog filter key + currently available values/counts. Use this to build filter UI or try filters."
+          },
+          "response": []
+        },
+        {
+          "name": "GET All Filters scoped by category",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/store/filters?category={{category}}",
+              "host": ["{{baseUrl}}"],
+              "path": ["store", "filters"],
+              "query": [
+                { "key": "category", "value": "{{category}}" }
+              ]
+            },
+            "description": "Same as All Filters, but available values are scoped to one category."
+          },
+          "response": []
+        },
+        {
+          "name": "GET Meta (categories + filter keys)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/store/meta",
+              "host": ["{{baseUrl}}"],
+              "path": ["store", "meta"]
+            },
+            "description": "Returns categories, intentions, zodiacSigns, sortOptions, filterKeys, currency, support."
+          },
+          "response": []
+        },
+        {
+          "name": "GET Menu (mega menu)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/store/menu",
+              "host": ["{{baseUrl}}"],
+              "path": ["store", "menu"]
+            },
+            "description": "Header mega-menu structure built from categories."
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "2 Product List (Catalog)",
+      "item": [
+        {
+          "name": "GET Catalog — basic (page + limit)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const json = pm.response.json();",
+                  "if (json && json.success && Array.isArray(json.data) && json.data.length) {",
+                  "  const p = json.data[0];",
+                  "  if (p.slug) pm.collectionVariables.set('productSlug', String(p.slug));",
+                  "  if (p.sku) pm.collectionVariables.set('productSku', String(p.sku));",
+                  "  if (p.category) pm.collectionVariables.set('category', String(p.category));",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/store/catalog?page={{page}}&limit={{limit}}&sort={{sort}}",
+              "host": ["{{baseUrl}}"],
+              "path": ["store", "catalog"],
+              "query": [
+                { "key": "page", "value": "{{page}}" },
+                { "key": "limit", "value": "{{limit}}" },
+                { "key": "sort", "value": "{{sort}}" }
+              ]
+            },
+            "description": "Saves first product slug/sku into collection variables."
+          },
+          "response": []
+        },
+        {
+          "name": "GET Catalog — category filter",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/store/catalog?category={{category}}&page={{page}}&limit={{limit}}&sort={{sort}}",
+              "host": ["{{baseUrl}}"],
+              "path": ["store", "catalog"],
+              "query": [
+                { "key": "category", "value": "{{category}}" },
+                { "key": "page", "value": "{{page}}" },
+                { "key": "limit", "value": "{{limit}}" },
+                { "key": "sort", "value": "{{sort}}" }
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "GET Catalog — multi category",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/store/catalog?category=rudraksha,mala&page=1&limit=24&sort=featured",
+              "host": ["{{baseUrl}}"],
+              "path": ["store", "catalog"],
+              "query": [
+                { "key": "category", "value": "rudraksha,mala" },
+                { "key": "page", "value": "1" },
+                { "key": "limit", "value": "24" },
+                { "key": "sort", "value": "featured" }
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "GET Catalog — search (q)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/store/catalog?q={{q}}&page={{page}}&limit={{limit}}",
+              "host": ["{{baseUrl}}"],
+              "path": ["store", "catalog"],
+              "query": [
+                { "key": "q", "value": "{{q}}" },
+                { "key": "page", "value": "{{page}}" },
+                { "key": "limit", "value": "{{limit}}" }
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "GET Catalog — price range",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/store/catalog?category={{category}}&minPrice={{minPrice}}&maxPrice={{maxPrice}}&page={{page}}&limit={{limit}}&sort=price_asc",
+              "host": ["{{baseUrl}}"],
+              "path": ["store", "catalog"],
+              "query": [
+                { "key": "category", "value": "{{category}}" },
+                { "key": "minPrice", "value": "{{minPrice}}" },
+                { "key": "maxPrice", "value": "{{maxPrice}}" },
+                { "key": "page", "value": "{{page}}" },
+                { "key": "limit", "value": "{{limit}}" },
+                { "key": "sort", "value": "price_asc" }
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "GET Catalog — intention",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/store/catalog?intention={{intention}}&page={{page}}&limit={{limit}}",
+              "host": ["{{baseUrl}}"],
+              "path": ["store", "catalog"],
+              "query": [
+                { "key": "intention", "value": "{{intention}}", "description": "Peace | Wealth | Health | Protection | Relationship | Success | Spirituality" },
+                { "key": "page", "value": "{{page}}" },
+                { "key": "limit", "value": "{{limit}}" }
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "GET Catalog — zodiac",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/store/catalog?zodiac={{zodiac}}&page={{page}}&limit={{limit}}",
+              "host": ["{{baseUrl}}"],
+              "path": ["store", "catalog"],
+              "query": [
+                { "key": "zodiac", "value": "{{zodiac}}" },
+                { "key": "page", "value": "{{page}}" },
+                { "key": "limit", "value": "{{limit}}" }
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "GET Catalog — mukhi / face",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/store/catalog?category=rudraksha&mukhi={{mukhi}}&page={{page}}&limit={{limit}}",
+              "host": ["{{baseUrl}}"],
+              "path": ["store", "catalog"],
+              "query": [
+                { "key": "category", "value": "rudraksha" },
+                { "key": "mukhi", "value": "{{mukhi}}" },
+                { "key": "page", "value": "{{page}}" },
+                { "key": "limit", "value": "{{limit}}" }
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "GET Catalog — stone / color / shape",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/store/catalog?stone={{stone}}&color={{color}}&shape={{shape}}&page={{page}}&limit={{limit}}",
+              "host": ["{{baseUrl}}"],
+              "path": ["store", "catalog"],
+              "query": [
+                { "key": "stone", "value": "{{stone}}" },
+                { "key": "color", "value": "{{color}}" },
+                { "key": "shape", "value": "{{shape}}" },
+                { "key": "page", "value": "{{page}}" },
+                { "key": "limit", "value": "{{limit}}" }
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "GET Catalog — gender / material / jewelryType",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/store/catalog?gender={{gender}}&material={{material}}&jewelryType={{jewelryType}}&page={{page}}&limit={{limit}}",
+              "host": ["{{baseUrl}}"],
+              "path": ["store", "catalog"],
+              "query": [
+                { "key": "gender", "value": "{{gender}}" },
+                { "key": "material", "value": "{{material}}" },
+                { "key": "jewelryType", "value": "{{jewelryType}}" },
+                { "key": "page", "value": "{{page}}" },
+                { "key": "limit", "value": "{{limit}}" }
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "GET Catalog — occasion / planet / tags / origin",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/store/catalog?occasion={{occasion}}&planet={{planet}}&tags={{tags}}&origin={{origin}}&page={{page}}&limit={{limit}}",
+              "host": ["{{baseUrl}}"],
+              "path": ["store", "catalog"],
+              "query": [
+                { "key": "occasion", "value": "{{occasion}}" },
+                { "key": "planet", "value": "{{planet}}" },
+                { "key": "tags", "value": "{{tags}}" },
+                { "key": "origin", "value": "{{origin}}" },
+                { "key": "page", "value": "{{page}}" },
+                { "key": "limit", "value": "{{limit}}" }
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "GET Catalog — carat / ratti range",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/store/catalog?minCarat={{minCarat}}&maxCarat={{maxCarat}}&minRatti={{minRatti}}&maxRatti={{maxRatti}}&page={{page}}&limit={{limit}}",
+              "host": ["{{baseUrl}}"],
+              "path": ["store", "catalog"],
+              "query": [
+                { "key": "minCarat", "value": "{{minCarat}}" },
+                { "key": "maxCarat", "value": "{{maxCarat}}" },
+                { "key": "minRatti", "value": "{{minRatti}}" },
+                { "key": "maxRatti", "value": "{{maxRatti}}" },
+                { "key": "page", "value": "{{page}}" },
+                { "key": "limit", "value": "{{limit}}" }
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "GET Catalog — inStock",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/store/catalog?category={{category}}&inStock=true&page={{page}}&limit={{limit}}",
+              "host": ["{{baseUrl}}"],
+              "path": ["store", "catalog"],
+              "query": [
+                { "key": "category", "value": "{{category}}" },
+                { "key": "inStock", "value": "true" },
+                { "key": "page", "value": "{{page}}" },
+                { "key": "limit", "value": "{{limit}}" }
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "GET Catalog — onSale",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/store/catalog?category={{category}}&onSale=true&page={{page}}&limit={{limit}}",
+              "host": ["{{baseUrl}}"],
+              "path": ["store", "catalog"],
+              "query": [
+                { "key": "category", "value": "{{category}}" },
+                { "key": "onSale", "value": "true" },
+                { "key": "page", "value": "{{page}}" },
+                { "key": "limit", "value": "{{limit}}" }
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "GET Catalog — featured",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/store/catalog?featured=true&page={{page}}&limit={{limit}}",
+              "host": ["{{baseUrl}}"],
+              "path": ["store", "catalog"],
+              "query": [
+                { "key": "featured", "value": "true" },
+                { "key": "page", "value": "{{page}}" },
+                { "key": "limit", "value": "{{limit}}" }
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "GET Catalog — bestSeller",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/store/catalog?bestSeller=true&page={{page}}&limit={{limit}}",
+              "host": ["{{baseUrl}}"],
+              "path": ["store", "catalog"],
+              "query": [
+                { "key": "bestSeller", "value": "true" },
+                { "key": "page", "value": "{{page}}" },
+                { "key": "limit", "value": "{{limit}}" }
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "GET Catalog — isNewArrival",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/store/catalog?isNewArrival=true&page={{page}}&limit={{limit}}",
+              "host": ["{{baseUrl}}"],
+              "path": ["store", "catalog"],
+              "query": [
+                { "key": "isNewArrival", "value": "true" },
+                { "key": "page", "value": "{{page}}" },
+                { "key": "limit", "value": "{{limit}}" }
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "GET Catalog — with facets",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/store/catalog?category={{category}}&page={{page}}&limit={{limit}}&includeFacets=true",
+              "host": ["{{baseUrl}}"],
+              "path": ["store", "catalog"],
+              "query": [
+                { "key": "category", "value": "{{category}}" },
+                { "key": "page", "value": "{{page}}" },
+                { "key": "limit", "value": "{{limit}}" },
+                { "key": "includeFacets", "value": "true" }
+              ]
+            },
+            "description": "Returns products + facets for sidebar filter UI."
+          },
+          "response": []
+        },
+        {
+          "name": "GET Catalog — ALL FILTERS COMBINED",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/store/catalog?category={{category}}&intention={{intention}}&zodiac={{zodiac}}&stone={{stone}}&color={{color}}&shape={{shape}}&gender={{gender}}&material={{material}}&mukhi={{mukhi}}&jewelryType={{jewelryType}}&occasion={{occasion}}&planet={{planet}}&tags={{tags}}&origin={{origin}}&minPrice={{minPrice}}&maxPrice={{maxPrice}}&minCarat={{minCarat}}&maxCarat={{maxCarat}}&minRatti={{minRatti}}&maxRatti={{maxRatti}}&inStock=true&onSale=true&featured=false&bestSeller=false&isNewArrival=false&q={{q}}&sort={{sort}}&page={{page}}&limit={{limit}}&includeFacets=true",
+              "host": ["{{baseUrl}}"],
+              "path": ["store", "catalog"],
+              "query": [
+                { "key": "category", "value": "{{category}}" },
+                { "key": "intention", "value": "{{intention}}" },
+                { "key": "zodiac", "value": "{{zodiac}}" },
+                { "key": "stone", "value": "{{stone}}" },
+                { "key": "color", "value": "{{color}}" },
+                { "key": "shape", "value": "{{shape}}" },
+                { "key": "gender", "value": "{{gender}}" },
+                { "key": "material", "value": "{{material}}" },
+                { "key": "mukhi", "value": "{{mukhi}}" },
+                { "key": "jewelryType", "value": "{{jewelryType}}" },
+                { "key": "occasion", "value": "{{occasion}}" },
+                { "key": "planet", "value": "{{planet}}" },
+                { "key": "tags", "value": "{{tags}}" },
+                { "key": "origin", "value": "{{origin}}" },
+                { "key": "minPrice", "value": "{{minPrice}}" },
+                { "key": "maxPrice", "value": "{{maxPrice}}" },
+                { "key": "minCarat", "value": "{{minCarat}}" },
+                { "key": "maxCarat", "value": "{{maxCarat}}" },
+                { "key": "minRatti", "value": "{{minRatti}}" },
+                { "key": "maxRatti", "value": "{{maxRatti}}" },
+                { "key": "inStock", "value": "true" },
+                { "key": "onSale", "value": "true", "disabled": true },
+                { "key": "featured", "value": "true", "disabled": true },
+                { "key": "bestSeller", "value": "true", "disabled": true },
+                { "key": "isNewArrival", "value": "true", "disabled": true },
+                { "key": "q", "value": "{{q}}" },
+                { "key": "sort", "value": "{{sort}}" },
+                { "key": "page", "value": "{{page}}" },
+                { "key": "limit", "value": "{{limit}}" },
+                { "key": "includeFacets", "value": "true" }
+              ]
+            },
+            "description": "Master request with every supported filter query param. Empty collection vars are ignored by the API. Toggle disabled params (onSale/featured/bestSeller/isNewArrival) in Postman Params tab. Disable unused filters before sending if result set is empty."
+          },
+          "response": []
+        },
+        {
+          "name": "GET Catalog — sort newest",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/store/catalog?category={{category}}&sort=newest&page=1&limit=24",
+              "host": ["{{baseUrl}}"],
+              "path": ["store", "catalog"],
+              "query": [
+                { "key": "category", "value": "{{category}}" },
+                { "key": "sort", "value": "newest" },
+                { "key": "page", "value": "1" },
+                { "key": "limit", "value": "24" }
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "GET Catalog — sort price_asc",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/store/catalog?category={{category}}&sort=price_asc&page=1&limit=24",
+              "host": ["{{baseUrl}}"],
+              "path": ["store", "catalog"],
+              "query": [
+                { "key": "category", "value": "{{category}}" },
+                { "key": "sort", "value": "price_asc" },
+                { "key": "page", "value": "1" },
+                { "key": "limit", "value": "24" }
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "GET Catalog — sort price_desc",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/store/catalog?category={{category}}&sort=price_desc&page=1&limit=24",
+              "host": ["{{baseUrl}}"],
+              "path": ["store", "catalog"],
+              "query": [
+                { "key": "category", "value": "{{category}}" },
+                { "key": "sort", "value": "price_desc" },
+                { "key": "page", "value": "1" },
+                { "key": "limit", "value": "24" }
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "GET Catalog — sort best_selling",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/store/catalog?category={{category}}&sort=best_selling&page=1&limit=24",
+              "host": ["{{baseUrl}}"],
+              "path": ["store", "catalog"],
+              "query": [
+                { "key": "category", "value": "{{category}}" },
+                { "key": "sort", "value": "best_selling" },
+                { "key": "page", "value": "1" },
+                { "key": "limit", "value": "24" }
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "GET Catalog — sort discount_desc",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/store/catalog?category={{category}}&sort=discount_desc&page=1&limit=24",
+              "host": ["{{baseUrl}}"],
+              "path": ["store", "catalog"],
+              "query": [
+                { "key": "category", "value": "{{category}}" },
+                { "key": "sort", "value": "discount_desc" },
+                { "key": "page", "value": "1" },
+                { "key": "limit", "value": "24" }
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "GET Catalog — page 2",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/store/catalog?category={{category}}&page=2&limit={{limit}}",
+              "host": ["{{baseUrl}}"],
+              "path": ["store", "catalog"],
+              "query": [
+                { "key": "category", "value": "{{category}}" },
+                { "key": "page", "value": "2" },
+                { "key": "limit", "value": "{{limit}}" }
+              ]
+            }
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "3 Facets + Search Suggest",
+      "item": [
+        {
+          "name": "GET Catalog facets only",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/store/catalog/facets?category={{category}}",
+              "host": ["{{baseUrl}}"],
+              "path": ["store", "catalog", "facets"],
+              "query": [
+                { "key": "category", "value": "{{category}}" }
+              ]
+            },
+            "description": "Sidebar facet counts for current filter context. Accepts same filter query params as catalog."
+          },
+          "response": []
+        },
+        {
+          "name": "GET Search suggest",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/store/search/suggest?q={{q}}&limit=10",
+              "host": ["{{baseUrl}}"],
+              "path": ["store", "search", "suggest"],
+              "query": [
+                { "key": "q", "value": "{{q}}" },
+                { "key": "limit", "value": "10" }
+              ]
+            }
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "4 Product Details",
+      "item": [
+        {
+          "name": "GET Product by slug",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/store/products/{{productSlug}}",
+              "host": ["{{baseUrl}}"],
+              "path": ["store", "products", "{{productSlug}}"]
+            },
+            "description": "Full product detail. Run Catalog basic first to auto-fill productSlug."
+          },
+          "response": []
+        },
+        {
+          "name": "GET Product by SKU",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/store/products/{{productSku}}",
+              "host": ["{{baseUrl}}"],
+              "path": ["store", "products", "{{productSku}}"]
+            },
+            "description": ":slug path also accepts catalog SKU."
+          },
+          "response": []
+        },
+        {
+          "name": "GET Related products",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/store/products/{{productSlug}}/related?limit=8",
+              "host": ["{{baseUrl}}"],
+              "path": ["store", "products", "{{productSlug}}", "related"],
+              "query": [
+                { "key": "limit", "value": "8" }
+              ]
+            },
+            "description": "Usually same-category related products."
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "5 Collections",
+      "item": [
+        {
+          "name": "GET Collections list",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/store/collections",
+              "host": ["{{baseUrl}}"],
+              "path": ["store", "collections"]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "GET Collection + products",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/store/collections/{{collectionSlug}}?withProducts=true&page={{page}}&limit={{limit}}&includeFacets=true",
+              "host": ["{{baseUrl}}"],
+              "path": ["store", "collections", "{{collectionSlug}}"],
+              "query": [
+                { "key": "withProducts", "value": "true" },
+                { "key": "page", "value": "{{page}}" },
+                { "key": "limit", "value": "{{limit}}" },
+                { "key": "includeFacets", "value": "true" }
+              ]
+            }
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "6 Home Sections (one API each)",
+      "item": [
+        {
+          "name": "Home video",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/store/content/hero-video"
+          },
+          "response": []
+        },
+        {
+          "name": "Home banners",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/store/content/home-banners"
+          },
+          "response": []
+        },
+        {
+          "name": "Hero ticker",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/store/content/hero-ticker"
+          },
+          "response": []
+        },
+        {
+          "name": "How Abhimantrit Elevates (about)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/store/content/about"
+          },
+          "response": []
+        },
+        {
+          "name": "Best Sellers",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/store/content/bestsellers"
+          },
+          "response": []
+        },
+        {
+          "name": "Shop By Intention",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/store/content/intention"
+          },
+          "response": []
+        },
+        {
+          "name": "Rashi Bracelets",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/store/content/rashi"
+          },
+          "response": []
+        },
+        {
+          "name": "Shop Abhimantrit Collection (tiles)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/store/content/category-tiles"
+          },
+          "response": []
+        },
+        {
+          "name": "Everyday Vibe (featured finds)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/store/content/featured-finds"
+          },
+          "response": []
+        },
+        {
+          "name": "Unlock Your Destiny (screen-to-space)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/store/content/screen-to-space"
+          },
+          "response": []
+        },
+        {
+          "name": "Testimonials",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/store/content/testimonials"
+          },
+          "response": []
+        },
+        {
+          "name": "Explore Remedies in 3D",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/store/content/remedies-3d"
+          },
+          "response": []
+        },
+        {
+          "name": "FAQs",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/store/content/faqs"
+          },
+          "response": []
+        },
+        {
+          "name": "Blogs preview",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/store/blogs?page=1&limit=6"
+          },
+          "response": []
+        }
+      ]
+    }
+  ]
+}

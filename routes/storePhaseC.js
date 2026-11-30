@@ -49,6 +49,15 @@ const https = require("https");
 const { deleteStoredFile, deleteUploadByUrl, saveLocalFile } = require("../lib/storedFiles");
 const { HERO_CATEGORIES, HOME_SLIDER_KEY, categoryById } = require("../lib/heroCategories");
 const { CATEGORY_TILES, TILE_SLUG, tileById } = require("../lib/categoryTiles");
+
+/** Clear storefront response cache after admin CMS / home edits. */
+function bustStoreCache() {
+  try {
+    require("../lib/responseCache").invalidatePrefix("store:");
+  } catch (_e) {
+    /* ignore */
+  }
+}
 const {
   ABOUT_IMAGE,
   ABOUT_WIDTH,
@@ -2515,6 +2524,7 @@ async function writeCategoryTiles(tiles) {
     },
     { upsert: true }
   );
+  bustStoreCache();
 }
 
 router.get("/admin/category-tiles", async (_req, res) => {
@@ -2687,6 +2697,7 @@ async function writeAboutSection(section) {
     },
     { upsert: true }
   );
+  bustStoreCache();
 }
 
 router.get("/admin/about", async (_req, res) => {
@@ -2837,6 +2848,7 @@ async function writeHomeFaqs(faqs) {
     },
     { upsert: true }
   );
+  bustStoreCache();
 }
 
 const TESTIMONIAL_SLUG = "home-testimonials";
@@ -2888,6 +2900,7 @@ async function writeTestimonials(items) {
     },
     { upsert: true }
   );
+  bustStoreCache();
 }
 
 router.get("/admin/testimonials", async (_req, res) => {
@@ -3159,6 +3172,7 @@ async function writeFeaturedFinds(section) {
     },
     { upsert: true }
   );
+  bustStoreCache();
 }
 
 router.get("/admin/featured-finds", async (_req, res) => {
@@ -3485,7 +3499,348 @@ async function writeScreenToSpace(data) {
     },
     { upsert: true }
   );
+  bustStoreCache();
 }
+
+/**
+ * Public payload for Unlock Your Destiny carousel:
+ * reel video/image + latest 5 listed products per categorySlug.
+ */
+async function buildScreenToSpaceWithProducts() {
+  const { peekCollection } = require("../lib/fileDb/collectionStore");
+  const { slimCardProduct } = require("../lib/slimProduct");
+  const section = await readScreenToSpace();
+  const listed = (await peekCollection("products")).filter((p) => p && p.status === "listed");
+  const items = Array.isArray(section.items) ? section.items : [];
+
+  return {
+    ...section,
+    items: items
+      .filter((item) => item && item.isActive !== false)
+      .map((item) => {
+        const cat = String(item.categorySlug || "")
+          .trim()
+          .toLowerCase();
+        const products = cat
+          ? listed
+              .filter((p) => String(p.category || "").toLowerCase() === cat)
+              .sort((a, b) => {
+                const ta = new Date(a.createdAt || 0).getTime();
+                const tb = new Date(b.createdAt || 0).getTime();
+                return tb - ta;
+              })
+              .slice(0, 5)
+              .map(slimCardProduct)
+          : [];
+        return { ...item, products };
+      }),
+  };
+}
+
+function sendCachedSection(res, cached) {
+  res.set("X-Cache", cached.cache);
+  res.set("Cache-Control", "public, max-age=20, stale-while-revalidate=45");
+  res.status(cached.status).json(cached.body);
+}
+
+/**
+ * GET /api/store/content/screen-to-space
+ * Only Unlock Your Destiny section (videos + product cards). Not full home.
+ */
+router.get("/content/screen-to-space", async (_req, res) => {
+  const { getOrCompute } = require("../lib/responseCache");
+  try {
+    const cached = await getOrCompute("store:content:screen-to-space", 45_000, async () => {
+      const data = await buildScreenToSpaceWithProducts();
+      return { status: 200, body: { success: true, data } };
+    });
+    sendCachedSection(res, cached);
+  } catch (error) {
+    console.error("Screen-to-space content error:", error);
+    res.status(500).json({ success: false, message: "Failed to load screen-to-space section" });
+  }
+});
+
+/**
+ * GET /api/store/content/intention
+ * Shop-by-intention strip (one sample product per intention).
+ */
+router.get("/content/intention", async (_req, res) => {
+  const { getOrCompute } = require("../lib/responseCache");
+  try {
+    const cached = await getOrCompute("store:content:intention", 45_000, async () => {
+      const { peekCollection } = require("../lib/fileDb/collectionStore");
+      const { INTENTIONS } = require("../lib/storeCatalog");
+      const { buildHomeProductSlices } = require("../lib/homeProductSlices");
+      const listed = (await peekCollection("products")).filter((p) => p && p.status === "listed");
+      const slices = buildHomeProductSlices(listed);
+      const intentionMeta = {
+        Peace: { color: "#7BA3A8", icon: "peace" },
+        Wealth: { color: "#C6A15B", icon: "wealth" },
+        Health: { color: "#6B9B7A", icon: "health" },
+        Protection: { color: "#8B5E5E", icon: "protection" },
+        Relationship: { color: "#C97B84", icon: "love" },
+        Success: { color: "#4F6F8F", icon: "success" },
+        Spirituality: { color: "#6E5A8A", icon: "spirit" },
+      };
+      return {
+        status: 200,
+        body: {
+          success: true,
+          data: {
+            intentions: INTENTIONS.map((name) => ({
+              id: name,
+              label: name === "Relationship" ? "Love" : name,
+              href: `/intention/${name.toLowerCase()}`,
+              color: intentionMeta[name]?.color || "#2F4F3E",
+              icon: intentionMeta[name]?.icon || "spark",
+            })),
+            intentionProducts: slices.intentionProducts || {},
+          },
+        },
+      };
+    });
+    sendCachedSection(res, cached);
+  } catch (error) {
+    console.error("Intention content error:", error);
+    res.status(500).json({ success: false, message: "Failed to load intention section" });
+  }
+});
+
+/**
+ * GET /api/store/content/rashi
+ * Rashi bracelets products + logos.
+ */
+router.get("/content/rashi", async (_req, res) => {
+  const { getOrCompute } = require("../lib/responseCache");
+  try {
+    const cached = await getOrCompute("store:content:rashi", 45_000, async () => {
+      const { peekCollection } = require("../lib/fileDb/collectionStore");
+      const { ZODIAC_SIGNS } = require("../lib/storeCatalog");
+      const { buildHomeProductSlices } = require("../lib/homeProductSlices");
+      const listed = (await peekCollection("products")).filter((p) => p && p.status === "listed");
+      const slices = buildHomeProductSlices(listed);
+      const rashiLogos = await readRashiLogos();
+      return {
+        status: 200,
+        body: {
+          success: true,
+          data: {
+            rashiProducts: slices.rashiProducts || [],
+            rashiLogos: rashiLogos || [],
+            zodiacSigns: ZODIAC_SIGNS.map((sign) => ({
+              id: sign,
+              label: sign,
+              href: `/shop?zodiac=${encodeURIComponent(sign)}`,
+            })),
+          },
+        },
+      };
+    });
+    sendCachedSection(res, cached);
+  } catch (error) {
+    console.error("Rashi content error:", error);
+    res.status(500).json({ success: false, message: "Failed to load rashi section" });
+  }
+});
+
+/** GET /api/store/content/category-tiles */
+router.get("/content/category-tiles", async (_req, res) => {
+  const { getOrCompute } = require("../lib/responseCache");
+  try {
+    const cached = await getOrCompute("store:content:category-tiles", 60_000, async () => {
+      const data = await readCategoryTiles();
+      return { status: 200, body: { success: true, data: data || [] } };
+    });
+    sendCachedSection(res, cached);
+  } catch (error) {
+    console.error("Category tiles content error:", error);
+    res.status(500).json({ success: false, message: "Failed to load category tiles" });
+  }
+});
+
+/** GET /api/store/content/featured-finds */
+router.get("/content/featured-finds", async (_req, res) => {
+  const { getOrCompute } = require("../lib/responseCache");
+  try {
+    const cached = await getOrCompute("store:content:featured-finds", 60_000, async () => {
+      const data = await readFeaturedFinds();
+      return { status: 200, body: { success: true, data: data || null } };
+    });
+    sendCachedSection(res, cached);
+  } catch (error) {
+    console.error("Featured finds content error:", error);
+    res.status(500).json({ success: false, message: "Failed to load featured finds" });
+  }
+});
+
+/** GET /api/store/content/testimonials */
+router.get("/content/testimonials", async (_req, res) => {
+  const { getOrCompute } = require("../lib/responseCache");
+  try {
+    const cached = await getOrCompute("store:content:testimonials", 60_000, async () => {
+      const data = await readTestimonials();
+      return { status: 200, body: { success: true, data: data || [] } };
+    });
+    sendCachedSection(res, cached);
+  } catch (error) {
+    console.error("Testimonials content error:", error);
+    res.status(500).json({ success: false, message: "Failed to load testimonials" });
+  }
+});
+
+/** GET /api/store/content/faqs — home FAQ accordion */
+router.get("/content/faqs", async (_req, res) => {
+  const { getOrCompute } = require("../lib/responseCache");
+  try {
+    const cached = await getOrCompute("store:content:faqs", 60_000, async () => {
+      const data = await readHomeFaqs();
+      return { status: 200, body: { success: true, data: data || [] } };
+    });
+    sendCachedSection(res, cached);
+  } catch (error) {
+    console.error("Home FAQs content error:", error);
+    res.status(500).json({ success: false, message: "Failed to load FAQs" });
+  }
+});
+
+/** GET /api/store/content/hero-video — home full-screen video */
+router.get("/content/hero-video", async (_req, res) => {
+  const { getOrCompute } = require("../lib/responseCache");
+  try {
+    const cached = await getOrCompute("store:content:hero-video", 60_000, async () => {
+      const data = await readHomeHeroVideo();
+      return { status: 200, body: { success: true, data } };
+    });
+    sendCachedSection(res, cached);
+  } catch (error) {
+    console.error("Hero video content error:", error);
+    res.status(500).json({ success: false, message: "Failed to load hero video" });
+  }
+});
+
+/** GET /api/store/content/home-banners — home slider banners */
+router.get("/content/home-banners", async (_req, res) => {
+  const { getOrCompute } = require("../lib/responseCache");
+  try {
+    const cached = await getOrCompute("store:content:home-banners", 45_000, async () => {
+      const banners = await StoreBanner.find({ isActive: true, key: HOME_SLIDER_KEY }).sort({
+        sortOrder: 1,
+        createdAt: -1,
+      });
+      return {
+        status: 200,
+        body: {
+          success: true,
+          data: {
+            banners: banners || [],
+            homeSliderManaged: true,
+          },
+        },
+      };
+    });
+    sendCachedSection(res, cached);
+  } catch (error) {
+    console.error("Home banners content error:", error);
+    res.status(500).json({ success: false, message: "Failed to load home banners" });
+  }
+});
+
+/** GET /api/store/content/hero-ticker */
+router.get("/content/hero-ticker", async (_req, res) => {
+  const { getOrCompute } = require("../lib/responseCache");
+  try {
+    const cached = await getOrCompute("store:content:hero-ticker", 60_000, async () => {
+      let items = [];
+      try {
+        const { HERO_TICKER_SLUG, parseHeroTicker } = require("../lib/siteHeroTicker");
+        const tickerPage = await StorePage.findOne({ slug: HERO_TICKER_SLUG }).select("content").lean();
+        items = parseHeroTicker(tickerPage?.content || "").items;
+      } catch (_e) {
+        items = [];
+      }
+      return { status: 200, body: { success: true, data: items || [] } };
+    });
+    sendCachedSection(res, cached);
+  } catch (error) {
+    console.error("Hero ticker content error:", error);
+    res.status(500).json({ success: false, message: "Failed to load hero ticker" });
+  }
+});
+
+/** GET /api/store/content/about — How Abhimantrit Elevates Your Life */
+router.get("/content/about", async (_req, res) => {
+  const { getOrCompute } = require("../lib/responseCache");
+  try {
+    const cached = await getOrCompute("store:content:about", 60_000, async () => {
+      const data = await readAboutSection();
+      return { status: 200, body: { success: true, data } };
+    });
+    sendCachedSection(res, cached);
+  } catch (error) {
+    console.error("About content error:", error);
+    res.status(500).json({ success: false, message: "Failed to load about section" });
+  }
+});
+
+/** GET /api/store/content/bestsellers */
+router.get("/content/bestsellers", async (_req, res) => {
+  const { getOrCompute } = require("../lib/responseCache");
+  try {
+    const cached = await getOrCompute("store:content:bestsellers", 45_000, async () => {
+      const { peekCollection } = require("../lib/fileDb/collectionStore");
+      const { buildHomeProductSlices } = require("../lib/homeProductSlices");
+      const listed = (await peekCollection("products")).filter((p) => p && p.status === "listed");
+      const slices = buildHomeProductSlices(listed);
+      return {
+        status: 200,
+        body: {
+          success: true,
+          data: {
+            bestsellers: slices.carousels?.bestsellers || [],
+            featured: slices.carousels?.featured || [],
+            newArrivals: slices.carousels?.newArrivals || [],
+            latestProducts: slices.latestProducts || [],
+          },
+        },
+      };
+    });
+    sendCachedSection(res, cached);
+  } catch (error) {
+    console.error("Bestsellers content error:", error);
+    res.status(500).json({ success: false, message: "Failed to load bestsellers" });
+  }
+});
+
+/**
+ * GET /api/store/content/remedies-3d
+ * Explore Remedies in 3D — embed config (prices via /api/store/3d-prices).
+ */
+router.get("/content/remedies-3d", async (_req, res) => {
+  const { getOrCompute } = require("../lib/responseCache");
+  try {
+    const cached = await getOrCompute("store:content:remedies-3d", 60_000, async () => {
+      return {
+        status: 200,
+        body: {
+          success: true,
+          data: {
+            enabled: true,
+            eyebrow: "Interactive 3D",
+            title: "Explore Remedies in 3D",
+            subtitle: "Drag to rotate. Use tabs and arrows to switch models.",
+            embedSrc: "/3d/index.html",
+            pricesEndpoint: "/api/store/3d-prices",
+          },
+        },
+      };
+    });
+    sendCachedSection(res, cached);
+  } catch (error) {
+    console.error("Remedies 3D content error:", error);
+    res.status(500).json({ success: false, message: "Failed to load remedies 3D section" });
+  }
+});
 
 router.get("/admin/screen-to-space", async (_req, res) => {
   try {
@@ -3732,6 +4087,7 @@ router.post("/admin/home-banners", (req, res) => {
       const last = await StoreBanner.findOne({ key: HOME_SLIDER_KEY }).sort({ sortOrder: -1 }).select("sortOrder").lean();
       if (!payload.sortOrder) payload.sortOrder = (last?.sortOrder || 0) + 1;
       const banner = await StoreBanner.create(payload);
+      bustStoreCache();
       res.status(201).json({ success: true, data: banner });
     } catch (error) {
       console.error("Create home banner error:", error);
@@ -3758,6 +4114,7 @@ router.put("/admin/home-banners/:id", (req, res) => {
       }
       Object.assign(existing, payload);
       await existing.save();
+      bustStoreCache();
       res.json({ success: true, data: existing });
     } catch (error) {
       console.error("Update home banner error:", error);
@@ -3771,6 +4128,7 @@ router.delete("/admin/home-banners/:id", async (req, res) => {
     const banner = await StoreBanner.findOneAndDelete({ _id: req.params.id, key: HOME_SLIDER_KEY });
     if (!banner) return res.status(404).json({ success: false, message: "Banner not found" });
     removeBannerFile(banner.imageUrl);
+    bustStoreCache();
     res.json({ success: true, message: "Banner deleted" });
   } catch (error) {
     res.status(500).json({ success: false, message: "Failed to delete banner" });

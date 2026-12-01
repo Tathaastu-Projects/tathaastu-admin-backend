@@ -166,6 +166,110 @@ router.post("/auth/login", async (req, res) => {
   }
 });
 
+/**
+ * POST /api/store/auth/firebase
+ * Verify Firebase phone OTP idToken and upsert store customer.
+ */
+router.post("/auth/firebase", async (req, res) => {
+  try {
+    const idToken = String(req.body?.idToken || "").trim();
+    const nameInput = String(req.body?.name || "").trim();
+    if (!idToken) {
+      return res.status(400).json({ success: false, message: "Firebase idToken is required" });
+    }
+
+    const apiKey =
+      process.env.FIREBASE_WEB_API_KEY ||
+      process.env.NEXT_PUBLIC_FIREBASE_API_KEY ||
+      "";
+    if (!apiKey) {
+      return res.status(500).json({
+        success: false,
+        message: "Firebase is not configured on the server (FIREBASE_WEB_API_KEY)",
+      });
+    }
+
+    const lookupRes = await fetch(
+      `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(apiKey)}`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ idToken }),
+      },
+    );
+    const lookup = await lookupRes.json().catch(() => ({}));
+    if (!lookupRes.ok || !lookup?.users?.[0]) {
+      return res.status(401).json({
+        success: false,
+        message: lookup?.error?.message || "Invalid or expired Firebase token",
+      });
+    }
+
+    const user = lookup.users[0];
+    const firebaseUid = String(user.localId || "").trim();
+    const phoneRaw = String(user.phoneNumber || "").trim();
+    const phoneDigits = phoneRaw.replace(/\D/g, "");
+    if (!firebaseUid || phoneDigits.length < 10) {
+      return res.status(400).json({
+        success: false,
+        message: "Firebase account has no verified phone number",
+      });
+    }
+
+    const phoneLast10 = phoneDigits.slice(-10);
+    const phoneDisplay = phoneRaw.startsWith("+") ? phoneRaw : `+${phoneDigits}`;
+
+    let customer = await StoreCustomer.findOne({ firebaseUid });
+    if (!customer) {
+      customer = await StoreCustomer.findOne({ phone: phoneDisplay });
+    }
+    if (!customer) {
+      customer = await StoreCustomer.findOne({ phone: phoneLast10 });
+    }
+    if (!customer) {
+      customer = await StoreCustomer.findOne({ phone: `+91${phoneLast10}` });
+    }
+    if (!customer) {
+      customer = await StoreCustomer.findOne({ phone: new RegExp(`${phoneLast10}$`) });
+    }
+
+    let isNew = false;
+    if (!customer) {
+      isNew = true;
+      const passwordHash = await StoreCustomer.hashPassword(crypto.randomBytes(24).toString("hex"));
+      customer = await StoreCustomer.create({
+        name: nameInput || `User ${phoneLast10.slice(-4)}`,
+        email: `otp.${phoneLast10}@users.abhimantrit.local`,
+        phone: phoneDisplay,
+        passwordHash,
+        firebaseUid,
+        authProvider: "firebase",
+        isActive: true,
+        addresses: [],
+      });
+    } else {
+      customer.firebaseUid = firebaseUid;
+      customer.authProvider = customer.authProvider || "firebase";
+      customer.phone = phoneDisplay;
+      if (nameInput && (!customer.name || /^User\s+\d{4}$/i.test(String(customer.name)))) {
+        customer.name = nameInput;
+      }
+      customer.isActive = customer.isActive !== false;
+      await customer.save();
+    }
+
+    const token = signCustomerToken(customer);
+    res.json({
+      success: true,
+      data: { customer: publicCustomer(customer), token, isNew },
+      message: isNew ? "Account created" : "Logged in",
+    });
+  } catch (error) {
+    console.error("Firebase auth error:", error);
+    res.status(500).json({ success: false, message: "Firebase login failed" });
+  }
+});
+
 router.get("/auth/me", requireStoreAuth, async (req, res) => {
   res.json({ success: true, data: publicCustomer(req.storeCustomer) });
 });

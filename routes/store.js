@@ -11,10 +11,12 @@ const {
   INTENTIONS,
   ZODIAC_SIGNS,
   SORT_OPTIONS,
+  sortOptionList,
   queryCatalog,
   queryFacets,
   suggestSearch,
   relatedProducts,
+  boughtTogetherProducts,
   buildMegaMenu,
 } = require("../lib/storeCatalog");
 const { decrementStock, restoreStock } = require("../lib/storeStock");
@@ -148,10 +150,14 @@ router.get("/meta", async (_req, res) => {
       categories: CATEGORIES,
       intentions: INTENTIONS,
       zodiacSigns: ZODIAC_SIGNS,
-      sortOptions: Object.keys(SORT_OPTIONS).map((value) => ({
-        value,
-        label: value.replace(/_/g, " "),
-      })),
+      sortOptions: sortOptionList([
+        "featured",
+        "best_selling",
+        "newest",
+        "oldest",
+        "price_asc",
+        "price_desc",
+      ]),
       filterKeys: [
         "category",
         "intention",
@@ -226,10 +232,16 @@ router.get("/filters", async (req, res) => {
     const cached = await getOrCompute(cacheKey, FILTERS_TTL_MS, async () => {
       const facetsResult = await queryFacets(q);
       const facets = facetsResult.facets || {};
-      const sortOptions = facetsResult.sortOptions || Object.keys(SORT_OPTIONS).map((value) => ({
-        value,
-        label: value.replace(/_/g, " "),
-      }));
+      const sortOptions =
+        facetsResult.sortOptions ||
+        sortOptionList([
+          "featured",
+          "best_selling",
+          "newest",
+          "oldest",
+          "price_asc",
+          "price_desc",
+        ]);
 
       const option = (key, label, type, values, extra = {}) => ({
         key,
@@ -425,10 +437,14 @@ router.get("/catalog", async (req, res) => {
         pagination: result.pagination,
         priceStats: result.priceStats,
         appliedFilters: result.params,
-        sortOptions: Object.keys(SORT_OPTIONS).map((value) => ({
-          value,
-          label: value.replace(/_/g, " "),
-        })),
+        sortOptions: sortOptionList([
+          "featured",
+          "best_selling",
+          "newest",
+          "oldest",
+          "price_asc",
+          "price_desc",
+        ]),
       };
 
       if (result.params.includeFacets) {
@@ -589,6 +605,67 @@ router.get("/products/:slug/related", async (req, res) => {
     res.json({ success: true, data });
   } catch (error) {
     res.status(500).json({ success: false, message: "Failed to load related products" });
+  }
+});
+
+/**
+ * GET /api/store/products/:slug/bought-together
+ */
+router.get("/products/:slug/bought-together", async (req, res) => {
+  try {
+    const product = await findListedProductByPath(req.params.slug);
+    if (!product) {
+      return res.status(404).json({ success: false, message: "Product not found" });
+    }
+    const plain =
+      product && typeof product.toObject === "function" ? product.toObject() : product;
+    const data = await boughtTogetherProducts(plain, req.query.limit);
+    res.json({ success: true, data });
+  } catch (error) {
+    res.status(500).json({ success: false, message: "Failed to load bought-together products" });
+  }
+});
+
+/**
+ * POST /api/store/shipping/estimate
+ * Simple pincode serviceability + ETA (rule-based; carrier integration later).
+ */
+router.post("/shipping/estimate", async (req, res) => {
+  try {
+    const pincode = String(req.body?.pincode || "").replace(/\D/g, "").slice(0, 6);
+    if (pincode.length !== 6) {
+      return res.status(400).json({
+        success: false,
+        message: "Enter a valid 6-digit pincode",
+      });
+    }
+
+    const metroPrefixes = new Set(["11", "12", "40", "56", "60", "70", "50", "38", "14", "20"]);
+    const prefix = pincode.slice(0, 2);
+    const metro = metroPrefixes.has(prefix);
+    const daysMin = metro ? 2 : 4;
+    const daysMax = metro ? 4 : 7;
+    const eta = new Date();
+    eta.setDate(eta.getDate() + daysMax);
+    const estimatedDate = eta.toLocaleDateString("en-IN", {
+      weekday: "short",
+      day: "numeric",
+      month: "short",
+    });
+
+    res.json({
+      success: true,
+      data: {
+        pincode,
+        serviceable: true,
+        daysMin,
+        daysMax,
+        estimatedDate,
+        message: `Usually delivered in ${daysMin}–${daysMax} days · Expected by ${estimatedDate}`,
+      },
+    });
+  } catch (error) {
+    res.status(500).json({ success: false, message: "Failed to estimate delivery" });
   }
 });
 
@@ -786,6 +863,35 @@ router.post("/orders", optionalStoreAuth, async (req, res) => {
     }
 
     const total = Math.max(0, subtotal - discount + shipping);
+
+    // COD only for payable totals up to ₹1500
+    const COD_MAX_AMOUNT = 1500;
+    if (paymentMethod === "cod" && total > COD_MAX_AMOUNT) {
+      for (const entry of decremented) {
+        try {
+          // eslint-disable-next-line no-await-in-loop
+          await restoreStock(entry.productId, entry.variantId, entry.quantity);
+        } catch (restoreError) {
+          console.error("Stock restore failed after COD limit:", restoreError);
+        }
+      }
+      if (couponCode) {
+        try {
+          await require("../models/StoreCoupon").findOneAndUpdate(
+            { code: couponCode },
+            { $inc: { usedCount: -1 } },
+          );
+        } catch (_e) {
+          /* ignore */
+        }
+      }
+      return res.status(400).json({
+        success: false,
+        message: `Cash on Delivery is available only for orders up to ₹${COD_MAX_AMOUNT}. Please pay online.`,
+        code: "COD_LIMIT_EXCEEDED",
+        data: { codMaxAmount: COD_MAX_AMOUNT, total },
+      });
+    }
 
     const orderNumber = await generateOrderNumber();
     const order = await StoreOrder.create({

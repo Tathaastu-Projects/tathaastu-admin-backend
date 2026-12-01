@@ -187,17 +187,19 @@ function normalizeProductPayload(body = {}) {
 
   const images = Array.isArray(body.images)
     ? body.images
-        .map((item, index) => ({
+        .map((item) => ({
           url: String(item.url || "").trim(),
           alt: String(item.alt || title).trim(),
-          isPrimary: Boolean(item.isPrimary) || index === 0,
+          isPrimary: Boolean(item.isPrimary),
         }))
         .filter((item) => item.url)
     : [];
 
-  if (images.length && !images.some((img) => img.isPrimary)) {
-    images[0].isPrimary = true;
-  }
+  // Exactly one main image — prefer the first marked primary, else index 0
+  const primaryIndex = images.findIndex((img) => img.isPrimary);
+  images.forEach((img, index) => {
+    img.isPrimary = primaryIndex >= 0 ? index === primaryIndex : index === 0;
+  });
 
   return {
     title,
@@ -267,6 +269,26 @@ function normalizeProductPayload(body = {}) {
           .filter((item) => item.question && item.answer)
           .slice(0, 20)
       : [],
+    contentSections: {
+      shopByRashi: String(body.contentSections?.shopByRashi || "").trim(),
+      keyBenefits: String(body.contentSections?.keyBenefits || "").trim(),
+      howToWear: String(body.contentSections?.howToWear || "").trim(),
+      bestDayToWear: String(body.contentSections?.bestDayToWear || "").trim(),
+      productSpecification: String(body.contentSections?.productSpecification || "").trim(),
+      careInstructions: String(body.contentSections?.careInstructions || "").trim(),
+      packaging: String(body.contentSections?.packaging || "").trim(),
+      returnExchange: String(body.contentSections?.returnExchange || "").trim(),
+    },
+    boughtTogetherProductIds: Array.isArray(body.boughtTogetherProductIds)
+      ? body.boughtTogetherProductIds
+          .map((id) => String(id || "").trim())
+          .filter(Boolean)
+          .slice(0, 8)
+      : String(body.boughtTogetherProductIds || "")
+          .split(",")
+          .map((id) => id.trim())
+          .filter(Boolean)
+          .slice(0, 8),
   };
 }
 
@@ -925,6 +947,9 @@ router.put("/:id", async (req, res) => {
       "images",
       "intentions",
       "faqs",
+      "tags",
+      "contentSections",
+      "boughtTogetherProductIds",
       "isFeatured",
       "isBestSeller",
       "isNewArrival",

@@ -19,6 +19,11 @@ const { idsEqual, createObjectId } = require("../lib/fileDb/objectId");
 
 const router = express.Router();
 
+/** Escape user search so `( ) + . *` etc. match literally, not as regex. */
+function escapeRegex(value) {
+  return String(value).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
 const excelUpload = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: 25 * 1024 * 1024 },
@@ -584,12 +589,13 @@ router.get("/", async (req, res) => {
     if (category) filter.category = category;
     if (intention) filter.intentions = intention;
     if (q) {
+      const rx = new RegExp(escapeRegex(String(q).trim()), "i");
       filter.$or = [
-        { title: new RegExp(String(q), "i") },
-        { sku: new RegExp(String(q), "i") },
-        { description: new RegExp(String(q), "i") },
-        { shortDescription: new RegExp(String(q), "i") },
-        { slug: new RegExp(String(q), "i") },
+        { title: rx },
+        { sku: rx },
+        { description: rx },
+        { shortDescription: rx },
+        { slug: rx },
       ];
     }
 

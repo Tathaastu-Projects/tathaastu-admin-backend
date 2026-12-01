@@ -90,6 +90,42 @@ function publicCustomer(customer) {
   };
 }
 
+function digitsOnly(value) {
+  return String(value || "").replace(/\D/g, "");
+}
+
+/** Normalize India mobile to E.164 (+91XXXXXXXXXX) or empty if invalid. */
+function toE164Phone(value) {
+  const digits = digitsOnly(value);
+  if (digits.length === 10) return `+91${digits}`;
+  if (digits.length === 12 && digits.startsWith("91")) return `+${digits}`;
+  if (String(value || "").trim().startsWith("+") && digits.length >= 10) {
+    return `+${digits}`;
+  }
+  return "";
+}
+
+function phoneLast10(value) {
+  const digits = digitsOnly(value);
+  return digits.length >= 10 ? digits.slice(-10) : "";
+}
+
+async function findCustomerByPhone(phoneInput) {
+  const last10 = phoneLast10(phoneInput);
+  const e164 = toE164Phone(phoneInput);
+  if (!last10) return null;
+
+  let customer = e164 ? await StoreCustomer.findOne({ phone: e164 }) : null;
+  if (!customer) customer = await StoreCustomer.findOne({ phone: last10 });
+  if (!customer) customer = await StoreCustomer.findOne({ phone: `+91${last10}` });
+  if (!customer) customer = await StoreCustomer.findOne({ phone: new RegExp(`${last10}$`) });
+  return customer;
+}
+
+function placeholderEmailForPhone(last10) {
+  return `otp.${last10}@users.abhimantrit.local`;
+}
+
 async function refreshProductRating(productId) {
   const stats = await StoreReview.aggregate([
     { $match: { productId: String(productId), status: "approved" } },
@@ -114,28 +150,45 @@ async function refreshProductRating(productId) {
 router.post("/auth/register", async (req, res) => {
   try {
     const name = String(req.body?.name || "").trim();
-    const email = String(req.body?.email || "").trim().toLowerCase();
-    const phone = String(req.body?.phone || "").trim();
+    const emailInput = String(req.body?.email || "").trim().toLowerCase();
     const password = String(req.body?.password || "");
+    const phoneE164 = toE164Phone(req.body?.phone);
+    const last10 = phoneLast10(req.body?.phone);
 
-    if (!name || !email || password.length < 6) {
+    if (!name || !phoneE164 || password.length < 6) {
       return res.status(400).json({
         success: false,
-        message: "Name, email and password (min 6 chars) are required",
+        message: "Name, mobile number and password (min 6 chars) are required",
       });
     }
 
-    const exists = await StoreCustomer.findOne({ email });
-    if (exists) {
-      return res.status(409).json({ success: false, message: "Email already registered" });
+    if (emailInput && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailInput)) {
+      return res.status(400).json({ success: false, message: "Enter a valid email or leave it blank" });
+    }
+
+    const phoneExists = await findCustomerByPhone(phoneE164);
+    if (phoneExists) {
+      return res.status(409).json({
+        success: false,
+        message: "This mobile number is already registered. Sign in with OTP or password.",
+      });
+    }
+
+    const email = emailInput || placeholderEmailForPhone(last10);
+    if (emailInput) {
+      const emailExists = await StoreCustomer.findOne({ email: emailInput });
+      if (emailExists) {
+        return res.status(409).json({ success: false, message: "Email already registered" });
+      }
     }
 
     const passwordHash = await StoreCustomer.hashPassword(password);
     const customer = await StoreCustomer.create({
       name,
       email,
-      phone,
+      phone: phoneE164,
       passwordHash,
+      authProvider: "password",
       isActive: true,
       addresses: [],
     });
@@ -149,15 +202,35 @@ router.post("/auth/register", async (req, res) => {
 
 router.post("/auth/login", async (req, res) => {
   try {
-    const email = String(req.body?.email || "").trim().toLowerCase();
     const password = String(req.body?.password || "");
-    const customer = await StoreCustomer.findOne({ email });
+    const email = String(req.body?.email || "").trim().toLowerCase();
+    const phoneInput = String(req.body?.phone || "").trim();
+
+    if (!password) {
+      return res.status(400).json({ success: false, message: "Password is required" });
+    }
+
+    let customer = null;
+    if (phoneInput) {
+      customer = await findCustomerByPhone(phoneInput);
+    } else if (email) {
+      customer = await StoreCustomer.findOne({ email });
+    } else {
+      return res.status(400).json({
+        success: false,
+        message: "Mobile number or email is required",
+      });
+    }
+
     if (
       !customer ||
       customer.isActive === false ||
       !(await customer.comparePassword(password))
     ) {
-      return res.status(401).json({ success: false, message: "Invalid email or password" });
+      return res.status(401).json({
+        success: false,
+        message: "Invalid mobile/email or password",
+      });
     }
     const token = signCustomerToken(customer);
     res.json({ success: true, data: { customer: publicCustomer(customer), token } });
@@ -169,13 +242,21 @@ router.post("/auth/login", async (req, res) => {
 /**
  * POST /api/store/auth/firebase
  * Verify Firebase phone OTP idToken and upsert store customer.
+ * Body: { idToken, name?, email?, password? }
+ * New accounts require password (min 6). Email is optional.
  */
 router.post("/auth/firebase", async (req, res) => {
   try {
     const idToken = String(req.body?.idToken || "").trim();
     const nameInput = String(req.body?.name || "").trim();
+    const emailInput = String(req.body?.email || "").trim().toLowerCase();
+    const passwordInput = String(req.body?.password || "");
     if (!idToken) {
       return res.status(400).json({ success: false, message: "Firebase idToken is required" });
+    }
+
+    if (emailInput && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailInput)) {
+      return res.status(400).json({ success: false, message: "Enter a valid email or leave it blank" });
     }
 
     const apiKey =
@@ -208,38 +289,46 @@ router.post("/auth/firebase", async (req, res) => {
     const user = lookup.users[0];
     const firebaseUid = String(user.localId || "").trim();
     const phoneRaw = String(user.phoneNumber || "").trim();
-    const phoneDigits = phoneRaw.replace(/\D/g, "");
-    if (!firebaseUid || phoneDigits.length < 10) {
+    const last10 = phoneLast10(phoneRaw);
+    if (!firebaseUid || last10.length < 10) {
       return res.status(400).json({
         success: false,
         message: "Firebase account has no verified phone number",
       });
     }
 
-    const phoneLast10 = phoneDigits.slice(-10);
-    const phoneDisplay = phoneRaw.startsWith("+") ? phoneRaw : `+${phoneDigits}`;
+    const phoneDisplay = toE164Phone(phoneRaw) || (phoneRaw.startsWith("+") ? phoneRaw : `+${digitsOnly(phoneRaw)}`);
 
     let customer = await StoreCustomer.findOne({ firebaseUid });
-    if (!customer) {
-      customer = await StoreCustomer.findOne({ phone: phoneDisplay });
-    }
-    if (!customer) {
-      customer = await StoreCustomer.findOne({ phone: phoneLast10 });
-    }
-    if (!customer) {
-      customer = await StoreCustomer.findOne({ phone: `+91${phoneLast10}` });
-    }
-    if (!customer) {
-      customer = await StoreCustomer.findOne({ phone: new RegExp(`${phoneLast10}$`) });
-    }
+    if (!customer) customer = await findCustomerByPhone(phoneDisplay);
 
     let isNew = false;
     if (!customer) {
+      if (passwordInput.length < 6) {
+        return res.status(400).json({
+          success: false,
+          message: "Password (min 6 characters) is required to create your account",
+        });
+      }
+      if (!nameInput) {
+        return res.status(400).json({
+          success: false,
+          message: "Full name is required to create your account",
+        });
+      }
+
+      if (emailInput) {
+        const emailExists = await StoreCustomer.findOne({ email: emailInput });
+        if (emailExists) {
+          return res.status(409).json({ success: false, message: "Email already registered" });
+        }
+      }
+
       isNew = true;
-      const passwordHash = await StoreCustomer.hashPassword(crypto.randomBytes(24).toString("hex"));
+      const passwordHash = await StoreCustomer.hashPassword(passwordInput);
       customer = await StoreCustomer.create({
-        name: nameInput || `User ${phoneLast10.slice(-4)}`,
-        email: `otp.${phoneLast10}@users.abhimantrit.local`,
+        name: nameInput,
+        email: emailInput || placeholderEmailForPhone(last10),
         phone: phoneDisplay,
         passwordHash,
         firebaseUid,
@@ -253,6 +342,17 @@ router.post("/auth/firebase", async (req, res) => {
       customer.phone = phoneDisplay;
       if (nameInput && (!customer.name || /^User\s+\d{4}$/i.test(String(customer.name)))) {
         customer.name = nameInput;
+      }
+      if (emailInput && String(customer.email || "").includes("@users.abhimantrit.local")) {
+        const emailExists = await StoreCustomer.findOne({ email: emailInput });
+        if (emailExists && String(emailExists._id) !== String(customer._id)) {
+          return res.status(409).json({ success: false, message: "Email already registered" });
+        }
+        customer.email = emailInput;
+      }
+      // Allow setting/updating password when provided during OTP login
+      if (passwordInput.length >= 6) {
+        customer.passwordHash = await StoreCustomer.hashPassword(passwordInput);
       }
       customer.isActive = customer.isActive !== false;
       await customer.save();

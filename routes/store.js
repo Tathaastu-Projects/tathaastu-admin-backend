@@ -210,8 +210,12 @@ router.get("/meta", async (_req, res) => {
  * GET /api/store/menu
  * Mega-menu structure for header navigation.
  */
-router.get("/menu", (_req, res) => {
-  res.json({ success: true, data: buildMegaMenu() });
+router.get("/menu", async (_req, res) => {
+  try {
+    res.json({ success: true, data: await buildMegaMenu() });
+  } catch (error) {
+    res.status(500).json({ success: false, message: "Failed to load menu" });
+  }
 });
 
 /**
@@ -744,15 +748,31 @@ router.post("/orders", optionalStoreAuth, async (req, res) => {
     const notes = String(body.notes || "").trim();
 
     const name = String(customer.name || req.storeCustomer?.name || "").trim();
-    const phone = String(customer.phone || req.storeCustomer?.phone || "").trim();
-    const email = String(customer.email || req.storeCustomer?.email || "").trim().toLowerCase();
+    // Always stored as a plain 10-digit Indian mobile number
+    const phone = normalizePhone(customer.phone || req.storeCustomer?.phone || "").slice(-10);
+    let email = String(customer.email || req.storeCustomer?.email || "").trim().toLowerCase();
+    // Placeholder emails (created for OTP sign-ups) are not real contact emails
+    if (/@users\.abhimantrit\.local$/i.test(email)) email = "";
     const customerId = req.storeCustomer?._id ? String(req.storeCustomer._id) : "";
+    // Guest checkout = no signed-in store customer on this order
+    const isGuest = !customerId;
+    const pincode = normalizePhone(shippingAddress.pincode);
 
     if (!name || !phone) {
       return res.status(400).json({ success: false, message: "Customer name and phone are required" });
     }
-    if (!shippingAddress.line1 || !shippingAddress.city || !shippingAddress.state || !shippingAddress.pincode) {
+    if (phone.length !== 10) {
+      return res.status(400).json({ success: false, message: "Enter a valid 10-digit mobile number" });
+    }
+    // Email is optional, but must look valid when given
+    if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      return res.status(400).json({ success: false, message: "Enter a valid email address or leave it empty" });
+    }
+    if (!String(shippingAddress.line1 || "").trim() || !String(shippingAddress.city || "").trim() || !String(shippingAddress.state || "").trim() || !pincode) {
       return res.status(400).json({ success: false, message: "Complete shipping address is required" });
+    }
+    if (pincode.length !== 6) {
+      return res.status(400).json({ success: false, message: "Enter a valid 6-digit pincode" });
     }
     if (!rawItems.length) {
       return res.status(400).json({ success: false, message: "Cart is empty" });
@@ -897,13 +917,16 @@ router.post("/orders", optionalStoreAuth, async (req, res) => {
     const order = await StoreOrder.create({
       orderNumber,
       customerId: customerId || undefined,
+      isGuest,
+      checkoutType: isGuest ? "guest" : "customer",
       customer: { name, email, phone },
       shippingAddress: {
         line1: String(shippingAddress.line1).trim(),
         line2: String(shippingAddress.line2 || "").trim(),
+        landmark: String(shippingAddress.landmark || "").trim(),
         city: String(shippingAddress.city).trim(),
         state: String(shippingAddress.state).trim(),
-        pincode: String(shippingAddress.pincode).trim(),
+        pincode,
         country: String(shippingAddress.country || "India").trim(),
       },
       items: validatedItems,
@@ -962,6 +985,7 @@ router.post("/orders", optionalStoreAuth, async (req, res) => {
         items: order.items,
         customer: order.customer,
         customerId: order.customerId || null,
+        isGuest,
         createdAt: order.createdAt,
       },
       message: "Order placed successfully",

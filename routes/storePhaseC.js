@@ -880,12 +880,16 @@ router.post("/payments/easebuzz/initiate", async (req, res) => {
       .split(/\s+/)[0]
       .replace(/[^a-zA-Z0-9]/g, "")
       .slice(0, 60) || "Customer";
-    const email = String(order.customer?.email || "").trim().toLowerCase();
     const phone = String(order.customer?.phone || "").replace(/\D/g, "").slice(-10);
+    // Guest checkout: email is optional for the shopper, but the payment gateway needs one.
+    // Use a phone-based placeholder for the gateway call only (not saved on the order).
+    const email =
+      String(order.customer?.email || "").trim().toLowerCase() ||
+      (phone.length === 10 ? `${phone}@guest.abhimantritstore.com` : "");
     if (!email || phone.length !== 10) {
       return res.status(400).json({
         success: false,
-        message: "Customer email and 10-digit phone are required for online payment",
+        message: "A valid 10-digit phone is required for online payment",
       });
     }
 
@@ -3330,7 +3334,8 @@ const DEFAULT_FEATURED = {
     "Traditional Craftsmanship",
   ],
   ctaLabel: "Shop now",
-  ctaHref: "/product/gm-karungali-mala",
+  // Fixed: always opens the Mala category page (not editable from admin)
+  ctaHref: "/mala",
 };
 
 function removeFeaturedFile(fileUrl) {
@@ -3359,7 +3364,7 @@ async function readFeaturedFinds() {
     imageLabel: String(saved.imageLabel || DEFAULT_FEATURED.imageLabel),
     points: points.length ? points : DEFAULT_FEATURED.points,
     ctaLabel: String(saved.ctaLabel || DEFAULT_FEATURED.ctaLabel),
-    ctaHref: String(saved.ctaHref || DEFAULT_FEATURED.ctaHref),
+    ctaHref: DEFAULT_FEATURED.ctaHref,
   };
 }
 
@@ -3440,7 +3445,7 @@ router.put("/admin/featured-finds", (req, res) => {
         imageLabel: String(req.body?.imageLabel || "").trim(),
         points: points.length ? points : DEFAULT_FEATURED.points,
         ctaLabel: String(req.body?.ctaLabel || DEFAULT_FEATURED.ctaLabel).trim(),
-        ctaHref: String(req.body?.ctaHref || DEFAULT_FEATURED.ctaHref).trim() || DEFAULT_FEATURED.ctaHref,
+        ctaHref: DEFAULT_FEATURED.ctaHref,
       };
       await writeFeaturedFinds(section);
       res.json({ success: true, data: section });

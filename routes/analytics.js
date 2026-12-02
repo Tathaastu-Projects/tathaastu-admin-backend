@@ -151,7 +151,7 @@ async function buildDashboard() {
       user: order.customer?.name || "Customer",
       detail: `₹${Number(order?.pricing?.total || 0).toLocaleString("en-IN")} · ${(
         order.paymentMethod || "cod"
-      ).toUpperCase()}`,
+      ).toUpperCase()}${order.isGuest ? " · Guest" : ""}`,
       at: order.createdAt || null,
       time: relativeTime(order.createdAt),
     });

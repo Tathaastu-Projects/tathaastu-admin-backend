@@ -4,6 +4,7 @@ const fs = require("fs");
 const path = require("path");
 const { Types } = require("../lib/fileDb");
 const StoreCustomer = require("../models/StoreCustomer");
+const { resolveFirebasePhoneUser } = require("../lib/firebaseIdToken");
 const StoreReview = require("../models/StoreReview");
 const StoreCoupon = require("../models/StoreCoupon");
 const StoreWishlist = require("../models/StoreWishlist");
@@ -240,14 +241,36 @@ router.post("/auth/login", async (req, res) => {
 });
 
 /**
+ * POST /api/store/auth/check-phone
+ * Body: { phone }  -> { registered: boolean }
+ * Used before sending OTP: register needs a NEW number, OTP-login needs an EXISTING one.
+ */
+router.post("/auth/check-phone", async (req, res) => {
+  try {
+    const e164 = toE164Phone(req.body?.phone);
+    if (!e164) {
+      return res.status(400).json({ success: false, message: "Enter a valid 10-digit mobile number" });
+    }
+    const customer = await findCustomerByPhone(e164);
+    res.json({ success: true, data: { registered: Boolean(customer && customer.isActive !== false) } });
+  } catch (error) {
+    console.error("check-phone error:", error);
+    res.status(500).json({ success: false, message: "Could not check mobile number" });
+  }
+});
+
+/**
  * POST /api/store/auth/firebase
- * Verify Firebase phone OTP idToken and upsert store customer.
- * Body: { idToken, name?, email?, password? }
- * New accounts require password (min 6). Email is optional.
+ * Body: { idToken, mode: "register" | "login", name?, email?, password? }
+ *
+ * - mode "register": account is created ONLY after OTP (idToken) is verified.
+ *   Requires name + password (min 6). Email optional. Fails if the mobile is already registered.
+ * - mode "login": existing customer only. Fails if no account for this mobile.
  */
 router.post("/auth/firebase", async (req, res) => {
   try {
     const idToken = String(req.body?.idToken || "").trim();
+    const mode = String(req.body?.mode || "login").toLowerCase() === "register" ? "register" : "login";
     const nameInput = String(req.body?.name || "").trim();
     const emailInput = String(req.body?.email || "").trim().toLowerCase();
     const passwordInput = String(req.body?.password || "");
@@ -259,36 +282,19 @@ router.post("/auth/firebase", async (req, res) => {
       return res.status(400).json({ success: false, message: "Enter a valid email or leave it blank" });
     }
 
-    const apiKey =
-      process.env.FIREBASE_WEB_API_KEY ||
-      process.env.NEXT_PUBLIC_FIREBASE_API_KEY ||
-      "";
-    if (!apiKey) {
-      return res.status(500).json({
-        success: false,
-        message: "Firebase is not configured on the server (FIREBASE_WEB_API_KEY)",
-      });
-    }
-
-    const lookupRes = await fetch(
-      `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(apiKey)}`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ idToken }),
-      },
-    );
-    const lookup = await lookupRes.json().catch(() => ({}));
-    if (!lookupRes.ok || !lookup?.users?.[0]) {
+    let verified;
+    try {
+      verified = await resolveFirebasePhoneUser(idToken);
+    } catch (err) {
+      console.error("Firebase token verification failed:", err?.message || err);
       return res.status(401).json({
         success: false,
-        message: lookup?.error?.message || "Invalid or expired Firebase token",
+        message: "OTP verification failed on server. Please request a new OTP and try again.",
       });
     }
 
-    const user = lookup.users[0];
-    const firebaseUid = String(user.localId || "").trim();
-    const phoneRaw = String(user.phoneNumber || "").trim();
+    const firebaseUid = String(verified.uid || "").trim();
+    const phoneRaw = String(verified.phoneNumber || "").trim();
     const last10 = phoneLast10(phoneRaw);
     if (!firebaseUid || last10.length < 10) {
       return res.status(400).json({
@@ -297,26 +303,30 @@ router.post("/auth/firebase", async (req, res) => {
       });
     }
 
-    const phoneDisplay = toE164Phone(phoneRaw) || (phoneRaw.startsWith("+") ? phoneRaw : `+${digitsOnly(phoneRaw)}`);
+    const phoneDisplay =
+      toE164Phone(phoneRaw) || (phoneRaw.startsWith("+") ? phoneRaw : `+${digitsOnly(phoneRaw)}`);
 
     let customer = await StoreCustomer.findOne({ firebaseUid });
     if (!customer) customer = await findCustomerByPhone(phoneDisplay);
 
     let isNew = false;
-    if (!customer) {
-      if (passwordInput.length < 6) {
-        return res.status(400).json({
+
+    if (mode === "register") {
+      if (customer) {
+        return res.status(409).json({
           success: false,
-          message: "Password (min 6 characters) is required to create your account",
+          message: "This mobile number is already registered. Please sign in with OTP or password.",
         });
       }
       if (!nameInput) {
+        return res.status(400).json({ success: false, message: "Full name is required" });
+      }
+      if (passwordInput.length < 6) {
         return res.status(400).json({
           success: false,
-          message: "Full name is required to create your account",
+          message: "Password (min 6 characters) is required",
         });
       }
-
       if (emailInput) {
         const emailExists = await StoreCustomer.findOne({ email: emailInput });
         if (emailExists) {
@@ -337,24 +347,14 @@ router.post("/auth/firebase", async (req, res) => {
         addresses: [],
       });
     } else {
+      if (!customer || customer.isActive === false) {
+        return res.status(404).json({
+          success: false,
+          message: "No account found for this mobile number. Please register first.",
+        });
+      }
       customer.firebaseUid = firebaseUid;
-      customer.authProvider = customer.authProvider || "firebase";
       customer.phone = phoneDisplay;
-      if (nameInput && (!customer.name || /^User\s+\d{4}$/i.test(String(customer.name)))) {
-        customer.name = nameInput;
-      }
-      if (emailInput && String(customer.email || "").includes("@users.abhimantrit.local")) {
-        const emailExists = await StoreCustomer.findOne({ email: emailInput });
-        if (emailExists && String(emailExists._id) !== String(customer._id)) {
-          return res.status(409).json({ success: false, message: "Email already registered" });
-        }
-        customer.email = emailInput;
-      }
-      // Allow setting/updating password when provided during OTP login
-      if (passwordInput.length >= 6) {
-        customer.passwordHash = await StoreCustomer.hashPassword(passwordInput);
-      }
-      customer.isActive = customer.isActive !== false;
       await customer.save();
     }
 
@@ -362,11 +362,11 @@ router.post("/auth/firebase", async (req, res) => {
     res.json({
       success: true,
       data: { customer: publicCustomer(customer), token, isNew },
-      message: isNew ? "Account created" : "Logged in",
+      message: isNew ? "Registration complete" : "Logged in",
     });
   } catch (error) {
     console.error("Firebase auth error:", error);
-    res.status(500).json({ success: false, message: "Firebase login failed" });
+    res.status(500).json({ success: false, message: "Mobile verification failed" });
   }
 });
 

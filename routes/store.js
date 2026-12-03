@@ -18,6 +18,8 @@ const {
   relatedProducts,
   boughtTogetherProducts,
   buildMegaMenu,
+  getNavMenuAdmin,
+  saveNavMenu,
 } = require("../lib/storeCatalog");
 const { decrementStock, restoreStock } = require("../lib/storeStock");
 const { optionalStoreAuth } = require("../middleware/storeAuth");
@@ -215,6 +217,25 @@ router.get("/menu", async (_req, res) => {
     res.json({ success: true, data: await buildMegaMenu() });
   } catch (error) {
     res.status(500).json({ success: false, message: "Failed to load menu" });
+  }
+});
+
+router.get("/admin/nav-menu", requireAdminAuth, async (_req, res) => {
+  try {
+    res.json({ success: true, data: await getNavMenuAdmin() });
+  } catch (error) {
+    console.error("Nav menu load error:", error);
+    res.status(500).json({ success: false, message: "Failed to load dropdown menu" });
+  }
+});
+
+router.put("/admin/nav-menu", requireAdminAuth, async (req, res) => {
+  try {
+    const data = await saveNavMenu(req.body?.items);
+    res.json({ success: true, data, message: "Dropdown menu saved" });
+  } catch (error) {
+    console.error("Nav menu save error:", error);
+    res.status(500).json({ success: false, message: "Failed to save dropdown menu" });
   }
 });
 

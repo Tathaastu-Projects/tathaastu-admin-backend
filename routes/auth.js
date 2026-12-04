@@ -19,9 +19,9 @@ function normalizeRole(value) {
   return PANEL_ROLES.includes(role) ? role : "";
 }
 
-/** Any logged-in panel role can manage accounts for now. */
+/** Only a super admin can create, update, or delete panel accounts. */
 function canManageAccounts(admin) {
-  return Boolean(admin);
+  return String(admin?.role || "").trim().toLowerCase() === "superadmin";
 }
 
 /**

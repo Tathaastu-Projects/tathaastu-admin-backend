@@ -272,11 +272,14 @@ function normalizeProductPayload(body = {}) {
     contentSections: {
       shopByRashi: String(body.contentSections?.shopByRashi || "").trim(),
       keyBenefits: String(body.contentSections?.keyBenefits || "").trim(),
+      whyToWear: String(body.contentSections?.whyToWear || "").trim(),
       howToWear: String(body.contentSections?.howToWear || "").trim(),
+      dharanVidhi: String(body.contentSections?.dharanVidhi || "").trim(),
       bestDayToWear: String(body.contentSections?.bestDayToWear || "").trim(),
       productSpecification: String(body.contentSections?.productSpecification || "").trim(),
       careInstructions: String(body.contentSections?.careInstructions || "").trim(),
       packaging: String(body.contentSections?.packaging || "").trim(),
+      shippingReturnPolicy: String(body.contentSections?.shippingReturnPolicy || "").trim(),
       returnExchange: String(body.contentSections?.returnExchange || "").trim(),
     },
     boughtTogetherProductIds: Array.isArray(body.boughtTogetherProductIds)

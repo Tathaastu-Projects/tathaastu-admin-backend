@@ -8,8 +8,20 @@ const {
 
 const router = express.Router();
 
+const PANEL_ROLES = ["superadmin", "admin", "user"];
+
 function normalizeEmail(value) {
   return String(value || "").trim().toLowerCase();
+}
+
+function normalizeRole(value) {
+  const role = String(value || "admin").trim().toLowerCase();
+  return PANEL_ROLES.includes(role) ? role : "";
+}
+
+/** Only a super admin can create, update, or delete panel accounts. */
+function canManageAccounts(admin) {
+  return String(admin?.role || "").trim().toLowerCase() === "superadmin";
 }
 
 /**
@@ -130,9 +142,34 @@ router.get("/me", requireAdminAuth, async (req, res) => {
   res.json({ success: true, data: publicAdmin(req.adminUser) });
 });
 
-/** List admin panel users (who can log in) */
-router.get("/admins", requireAdminAuth, async (_req, res) => {
+router.get("/activity", requireAdminAuth, async (req, res) => {
   try {
+    const role = String(req.adminUser?.role || "admin").trim().toLowerCase();
+    if (role === "user") {
+      return res.status(403).json({
+        success: false,
+        message: "Only an admin or super admin can view the activity log",
+      });
+    }
+    const AdminActivity = require("../models/AdminActivity");
+    const limit = Math.min(Math.max(Number(req.query.limit) || 300, 1), 500);
+    const data = await AdminActivity.find({}).sort({ createdAt: -1 }).limit(limit).lean();
+    res.json({ success: true, data });
+  } catch (error) {
+    console.error("Activity log read error:", error);
+    res.status(500).json({ success: false, message: "Failed to load activity log" });
+  }
+});
+
+/** List panel logins. Super admin only. */
+router.get("/admins", requireAdminAuth, async (req, res) => {
+  try {
+    if (!canManageAccounts(req.adminUser)) {
+      return res.status(403).json({
+        success: false,
+        message: "Only a super admin can view panel accounts",
+      });
+    }
     const admins = await AdminUser.find({}).sort({ createdAt: -1 }).lean();
     res.json({
       success: true,
@@ -143,18 +180,31 @@ router.get("/admins", requireAdminAuth, async (_req, res) => {
   }
 });
 
-/** Create a new admin panel user (requires logged-in admin) */
+/** Create a panel login. role: superadmin | admin | user. Caller must be a super admin. */
 router.post("/admins", requireAdminAuth, async (req, res) => {
   try {
+    if (!canManageAccounts(req.adminUser)) {
+      return res.status(403).json({
+        success: false,
+        message: "Only a super admin can create panel accounts",
+      });
+    }
+
     const name = String(req.body?.name || "").trim();
     const email = normalizeEmail(req.body?.email);
     const password = String(req.body?.password || "");
-    const role = String(req.body?.role || "admin").trim() || "admin";
+    const role = normalizeRole(req.body?.role);
 
     if (!name || !email || password.length < 6) {
       return res.status(400).json({
         success: false,
         message: "Name, email and password (min 6 chars) are required",
+      });
+    }
+    if (!role) {
+      return res.status(400).json({
+        success: false,
+        message: "Role must be superadmin, admin, or user",
       });
     }
 
@@ -187,8 +237,94 @@ router.post("/admins", requireAdminAuth, async (req, res) => {
   }
 });
 
+router.put("/admins/:id", requireAdminAuth, async (req, res) => {
+  try {
+    if (!canManageAccounts(req.adminUser)) {
+      return res.status(403).json({
+        success: false,
+        message: "Only a super admin can update panel accounts",
+      });
+    }
+
+    const admin = await AdminUser.findById(req.params.id);
+    if (!admin) {
+      return res.status(404).json({ success: false, message: "Account not found" });
+    }
+
+    const isSelf = String(admin._id) === String(req.adminUser._id);
+    const name = String(req.body?.name || "").trim();
+    const email = normalizeEmail(req.body?.email);
+    const role = normalizeRole(req.body?.role || admin.role);
+    const password = String(req.body?.password || "");
+
+    if (!name || !email) {
+      return res.status(400).json({
+        success: false,
+        message: "Name and email are required",
+      });
+    }
+    if (!role) {
+      return res.status(400).json({
+        success: false,
+        message: "Role must be superadmin, admin, or user",
+      });
+    }
+    if (password && password.length < 6) {
+      return res.status(400).json({
+        success: false,
+        message: "New password must be at least 6 characters",
+      });
+    }
+    if (isSelf && role !== "superadmin") {
+      return res.status(400).json({
+        success: false,
+        message: "You cannot change your own role",
+      });
+    }
+
+    if (String(admin.role || "").toLowerCase() === "superadmin" && role !== "superadmin") {
+      const others = await AdminUser.find({ role: "superadmin" });
+      const anotherActive = others.some(
+        (row) => String(row._id) !== String(admin._id) && row.isActive !== false,
+      );
+      if (!anotherActive) {
+        return res.status(400).json({
+          success: false,
+          message: "Keep at least one active super admin",
+        });
+      }
+    }
+
+    const emailOwner = await AdminUser.findOne({ email });
+    if (emailOwner && String(emailOwner._id) !== String(admin._id)) {
+      return res.status(409).json({
+        success: false,
+        message: "An account with this email already exists",
+      });
+    }
+
+    admin.name = name;
+    admin.email = email;
+    admin.role = role;
+    if (password) {
+      admin.passwordHash = await AdminUser.hashPassword(password);
+    }
+    await admin.save();
+    res.json({ success: true, data: publicAdmin(admin), message: "Account updated" });
+  } catch (error) {
+    console.error("Update admin error:", error);
+    res.status(500).json({ success: false, message: "Failed to update account" });
+  }
+});
+
 router.patch("/admins/:id/toggle-status", requireAdminAuth, async (req, res) => {
   try {
+    if (!canManageAccounts(req.adminUser)) {
+      return res.status(403).json({
+        success: false,
+        message: "Only a super admin can update panel accounts",
+      });
+    }
     const admin = await AdminUser.findById(req.params.id);
     if (!admin) {
       return res.status(404).json({ success: false, message: "Admin not found" });
@@ -198,6 +334,18 @@ router.patch("/admins/:id/toggle-status", requireAdminAuth, async (req, res) => 
         success: false,
         message: "You cannot suspend your own account",
       });
+    }
+    if (admin.isActive !== false && String(admin.role || "").toLowerCase() === "superadmin") {
+      const others = await AdminUser.find({ role: "superadmin" });
+      const anotherActive = others.some(
+        (row) => String(row._id) !== String(admin._id) && row.isActive !== false,
+      );
+      if (!anotherActive) {
+        return res.status(400).json({
+          success: false,
+          message: "Keep at least one active super admin",
+        });
+      }
     }
     admin.isActive = admin.isActive === false;
     await admin.save();
@@ -209,6 +357,12 @@ router.patch("/admins/:id/toggle-status", requireAdminAuth, async (req, res) => 
 
 router.delete("/admins/:id", requireAdminAuth, async (req, res) => {
   try {
+    if (!canManageAccounts(req.adminUser)) {
+      return res.status(403).json({
+        success: false,
+        message: "Only a super admin can delete panel accounts",
+      });
+    }
     const admin = await AdminUser.findById(req.params.id);
     if (!admin) {
       return res.status(404).json({ success: false, message: "Admin not found" });
@@ -218,6 +372,18 @@ router.delete("/admins/:id", requireAdminAuth, async (req, res) => {
         success: false,
         message: "You cannot delete your own account",
       });
+    }
+    if (String(admin.role || "").toLowerCase() === "superadmin") {
+      const others = await AdminUser.find({ role: "superadmin" });
+      const anotherActive = others.some(
+        (row) => String(row._id) !== String(admin._id) && row.isActive !== false,
+      );
+      if (!anotherActive) {
+        return res.status(400).json({
+          success: false,
+          message: "Keep at least one active super admin",
+        });
+      }
     }
     await AdminUser.findByIdAndDelete(req.params.id);
     res.json({ success: true, message: "Admin user deleted" });

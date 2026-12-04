@@ -39,6 +39,7 @@ app.use(
 );
 app.use(express.json({ limit: "10mb" }));
 app.use(express.urlencoded({ extended: true }));
+app.use(require("./middleware/activityLogger"));
 
 // Serve uploaded images/videos from local disk (admin uploads + storefront URLs)
 const uploadsDir = path.join(__dirname, "uploads");

@@ -59,10 +59,30 @@ async function requireAdminAuth(req, res, next) {
   }
 }
 
+function isSuperAdmin(admin) {
+  return String(admin?.role || "").trim().toLowerCase() === "superadmin";
+}
+
+/** Superadmin-only actions (e.g. store order recycle bin). */
+async function requireSuperAdmin(req, res, next) {
+  return requireAdminAuth(req, res, () => {
+    if (!isSuperAdmin(req.adminUser)) {
+      return res.status(403).json({
+        success: false,
+        message: "Only super admin can do this",
+        code: "SUPERADMIN_REQUIRED",
+      });
+    }
+    return next();
+  });
+}
+
 module.exports = {
   ADMIN_JWT_SECRET,
   signAdminToken,
   requireAdminAuth,
+  requireSuperAdmin,
+  isSuperAdmin,
   publicAdmin,
   getBearerToken,
 };

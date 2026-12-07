@@ -23,7 +23,7 @@ const {
 } = require("../lib/storeCatalog");
 const { decrementStock, restoreStock } = require("../lib/storeStock");
 const { optionalStoreAuth } = require("../middleware/storeAuth");
-const { requireAdminAuth } = require("../middleware/adminAuth");
+const { requireAdminAuth, requireSuperAdmin } = require("../middleware/adminAuth");
 const StoreCart = require("../models/StoreCart");
 
 const router = express.Router();
@@ -1043,7 +1043,7 @@ router.get("/orders/:orderNumber", async (req, res) => {
       });
     }
 
-    const order = await StoreOrder.findOne({ orderNumber });
+    const order = await StoreOrder.findOne({ orderNumber, isDeleted: { $ne: true } });
     if (!order) {
       return res.status(404).json({ success: false, message: "Order not found" });
     }
@@ -1087,7 +1087,7 @@ router.get("/orders/:orderNumber", async (req, res) => {
 router.get("/admin/orders", requireAdminAuth, async (req, res) => {
   try {
     const { status, paymentStatus, needsManualReview, q, page = 1, limit = 30 } = req.query;
-    const filter = {};
+    const filter = { isDeleted: { $ne: true } };
     if (status && ORDER_STATUSES.includes(String(status))) {
       filter.status = status;
     }
@@ -1139,7 +1139,7 @@ router.get("/admin/orders", requireAdminAuth, async (req, res) => {
 router.get("/admin/orders/:id", requireAdminAuth, async (req, res) => {
   try {
     const order = await StoreOrder.findById(req.params.id);
-    if (!order) {
+    if (!order || order.isDeleted === true) {
       return res.status(404).json({ success: false, message: "Order not found" });
     }
     res.json({ success: true, data: order });
@@ -1182,7 +1182,7 @@ router.patch("/admin/orders/:id/status", requireAdminAuth, async (req, res) => {
     }
 
     const order = await StoreOrder.findById(req.params.id);
-    if (!order) {
+    if (!order || order.isDeleted === true) {
       return res.status(404).json({ success: false, message: "Order not found" });
     }
 
@@ -1219,6 +1219,151 @@ router.patch("/admin/orders/:id/status", requireAdminAuth, async (req, res) => {
   } catch (error) {
     console.error("Update store order status error:", error);
     res.status(500).json({ success: false, message: "Failed to update order status" });
+  }
+});
+
+/**
+ * DELETE /api/store/admin/orders/:id
+ * Superadmin soft-delete → recycle bin (does not restore stock; use cancel for that).
+ */
+router.delete("/admin/orders/:id", requireSuperAdmin, async (req, res) => {
+  try {
+    const order = await StoreOrder.findById(req.params.id);
+    if (!order || order.isDeleted === true) {
+      return res.status(404).json({ success: false, message: "Order not found" });
+    }
+
+    order.isDeleted = true;
+    order.deletedAt = new Date().toISOString();
+    order.deletedBy = {
+      id: String(req.adminUser?._id || ""),
+      email: String(req.adminUser?.email || ""),
+      name: String(req.adminUser?.name || ""),
+    };
+    await order.save();
+
+    res.json({
+      success: true,
+      message: `Order ${order.orderNumber} moved to recycle bin`,
+      data: { id: order._id, orderNumber: order.orderNumber, deletedAt: order.deletedAt },
+    });
+  } catch (error) {
+    console.error("Soft-delete store order error:", error);
+    res.status(500).json({ success: false, message: "Failed to delete order" });
+  }
+});
+
+/**
+ * GET /api/store/admin/orders-recycle-bin
+ * Superadmin list of soft-deleted store orders.
+ */
+router.get("/admin/orders-recycle-bin", requireSuperAdmin, async (req, res) => {
+  try {
+    const { q, page = 1, limit = 30 } = req.query;
+    const filter = { isDeleted: true };
+    if (q) {
+      const term = String(q).trim();
+      filter.$or = [
+        { orderNumber: new RegExp(term, "i") },
+        { "customer.name": new RegExp(term, "i") },
+        { "customer.phone": new RegExp(term, "i") },
+        { "customer.email": new RegExp(term, "i") },
+      ];
+    }
+
+    const pageNum = Math.max(Number(page) || 1, 1);
+    const limitNum = Math.min(Math.max(Number(limit) || 30, 1), 100);
+    const skip = (pageNum - 1) * limitNum;
+
+    const [items, total] = await Promise.all([
+      StoreOrder.find(filter).sort({ deletedAt: -1 }).skip(skip).limit(limitNum),
+      StoreOrder.countDocuments(filter),
+    ]);
+
+    res.json({
+      success: true,
+      data: items,
+      pagination: {
+        total,
+        page: pageNum,
+        limit: limitNum,
+        pages: Math.ceil(total / limitNum) || 1,
+      },
+    });
+  } catch (error) {
+    console.error("Recycle bin list error:", error);
+    res.status(500).json({ success: false, message: "Failed to load recycle bin" });
+  }
+});
+
+/**
+ * POST /api/store/admin/orders-recycle-bin/:id/restore
+ * Superadmin restore one order from recycle bin.
+ */
+router.post("/admin/orders-recycle-bin/:id/restore", requireSuperAdmin, async (req, res) => {
+  try {
+    const order = await StoreOrder.findById(req.params.id);
+    if (!order || order.isDeleted !== true) {
+      return res.status(404).json({ success: false, message: "Deleted order not found" });
+    }
+
+    order.isDeleted = false;
+    order.deletedAt = null;
+    order.deletedBy = null;
+    await order.save();
+
+    res.json({
+      success: true,
+      message: `Order ${order.orderNumber} restored`,
+      data: order,
+    });
+  } catch (error) {
+    console.error("Restore store order error:", error);
+    res.status(500).json({ success: false, message: "Failed to restore order" });
+  }
+});
+
+/**
+ * DELETE /api/store/admin/orders-recycle-bin/empty
+ * Superadmin permanently delete all recycle-bin orders.
+ */
+router.delete("/admin/orders-recycle-bin/empty", requireSuperAdmin, async (req, res) => {
+  try {
+    const result = await StoreOrder.deleteMany({ isDeleted: true });
+    const deletedCount = Number(result?.deletedCount || result?.n || 0);
+    res.json({
+      success: true,
+      message:
+        deletedCount > 0
+          ? `Permanently deleted ${deletedCount} order(s) from recycle bin`
+          : "Recycle bin is already empty",
+      data: { deletedCount },
+    });
+  } catch (error) {
+    console.error("Empty recycle bin error:", error);
+    res.status(500).json({ success: false, message: "Failed to empty recycle bin" });
+  }
+});
+
+/**
+ * DELETE /api/store/admin/orders-recycle-bin/:id
+ * Superadmin permanently delete one recycle-bin order.
+ */
+router.delete("/admin/orders-recycle-bin/:id", requireSuperAdmin, async (req, res) => {
+  try {
+    const order = await StoreOrder.findById(req.params.id);
+    if (!order || order.isDeleted !== true) {
+      return res.status(404).json({ success: false, message: "Deleted order not found" });
+    }
+    await StoreOrder.findByIdAndDelete(req.params.id);
+    res.json({
+      success: true,
+      message: `Order ${order.orderNumber} permanently deleted`,
+      data: { id: String(order._id), orderNumber: order.orderNumber },
+    });
+  } catch (error) {
+    console.error("Hard-delete store order error:", error);
+    res.status(500).json({ success: false, message: "Failed to permanently delete order" });
   }
 });
 

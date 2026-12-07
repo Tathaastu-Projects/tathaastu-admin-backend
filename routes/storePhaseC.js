@@ -393,6 +393,7 @@ router.get("/auth/orders", requireStoreAuth, async (req, res) => {
     const email = req.storeCustomer.email;
     const phone = String(req.storeCustomer.phone || "").replace(/\D/g, "");
     const filter = {
+      isDeleted: { $ne: true },
       $or: [{ "customer.email": email }],
     };
     if (phone.length >= 10) filter.$or.push({ "customer.phone": new RegExp(`${phone}$`) });

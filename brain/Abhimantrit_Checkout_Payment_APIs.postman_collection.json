@@ -1,12 +1,13 @@
 {
   "info": {
-    "_postman_id": "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
-    "name": "Abhimantrit Checkout Payment APIs",
-    "description": "Same checkout APIs as Abhimantrit website. Set productId from Catalog, then Create Order Online, then Initiate.",
+    "_postman_id": "abhi-checkout-payment-share-20261205",
+    "name": "Abhimantrit Checkout & Payment APIs",
+    "description": "Same checkout APIs as Abhimantrit website. Share with app developer.\n\nAuth for app:\n- Header X-Store-Client-Key = storeClientKey (collection variable)\n- This is NOT Easebuzz key. Ask owner for STORE_CLIENT_KEY_APP.\n\nFlow (online):\n1) GET Catalog → set productId\n2) POST Create Order ONLINE → auto-saves storeOrderId, orderNumber, paymentToken\n3) POST Easebuzz Initiate → open data.paymentUrl\n4) GET Status + POST Sync until paid/failed/expired\n5) If initiate fails → POST Cancel Unpaid\n\nCOD: only Create Order COD (no initiate).\n\nNever put EASEBUZZ_KEY / EASEBUZZ_SALT in the app.\nLive base is set by default. For local set baseUrl = http://localhost:3024/api",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "variable": [
     { "key": "baseUrl", "value": "https://storebackend.abhimantritstore.com/api" },
+    { "key": "localBaseUrl", "value": "http://localhost:3024/api" },
     { "key": "productId", "value": "REPLACE_PRODUCT_ID" },
     { "key": "variantId", "value": "" },
     { "key": "storeOrderId", "value": "" },
@@ -15,7 +16,22 @@
     { "key": "customerName", "value": "Rahul Sharma" },
     { "key": "customerPhone", "value": "9876543210" },
     { "key": "customerEmail", "value": "rahul@example.com" },
-    { "key": "couponCode", "value": "" }
+    { "key": "couponCode", "value": "" },
+    { "key": "storeClientKey", "value": "REPLACE_WITH_STORE_CLIENT_KEY_APP" }
+  ],
+  "event": [
+    {
+      "listen": "prerequest",
+      "script": {
+        "type": "text/javascript",
+        "exec": [
+          "var key = pm.collectionVariables.get('storeClientKey');",
+          "if (key && key !== 'REPLACE_WITH_STORE_CLIENT_KEY_APP') {",
+          "  pm.request.headers.upsert({ key: 'X-Store-Client-Key', value: key });",
+          "}"
+        ]
+      }
+    }
   ],
   "item": [
     {
@@ -27,35 +43,48 @@
             "method": "GET",
             "header": [],
             "url": "{{baseUrl}}/store/catalog?page=1&limit=20",
-            "description": "Copy a listed product _id into collection variable productId."
+            "description": "Copy a listed product _id into collection variable productId. If product has variants, also set variantId."
           },
           "response": []
         }
       ]
     },
     {
-      "name": "1 Validate Coupon",
+      "name": "1 Payment Config",
+      "item": [
+        {
+          "name": "GET Payments Config",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/store/payments/config",
+            "description": "Optional. Returns gateway, isDemo, isConfigured, paymentMethods [cod, online]."
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "2 Validate Coupon",
       "item": [
         {
           "name": "POST Validate Coupon",
           "request": {
             "method": "POST",
-            "header": [
-              { "key": "Content-Type", "value": "application/json" }
-            ],
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
             "body": {
               "mode": "raw",
               "raw": "{\n  \"code\": \"WELCOME10\",\n  \"subtotal\": 1999\n}"
             },
             "url": "{{baseUrl}}/store/coupons/validate",
-            "description": "Optional. Request fields: code, subtotal."
+            "description": "Optional. Only send couponCode on create-order if this succeeds."
           },
           "response": []
         }
       ]
     },
     {
-      "name": "2 Create Order",
+      "name": "3 Create Order",
       "item": [
         {
           "name": "POST Create Order ONLINE",
@@ -77,15 +106,13 @@
           ],
           "request": {
             "method": "POST",
-            "header": [
-              { "key": "Content-Type", "value": "application/json" }
-            ],
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"paymentMethod\": \"online\",\n  \"customer\": {\n    \"name\": \"{{customerName}}\",\n    \"phone\": \"{{customerPhone}}\",\n    \"email\": \"{{customerEmail}}\"\n  },\n  \"shippingAddress\": {\n    \"line1\": \"12 MG Road\",\n    \"line2\": \"Near Temple\",\n    \"city\": \"Delhi\",\n    \"state\": \"Delhi\",\n    \"pincode\": \"110001\",\n    \"country\": \"India\"\n  },\n  \"items\": [\n    {\n      \"productId\": \"{{productId}}\",\n      \"variantId\": null,\n      \"quantity\": 1\n    }\n  ],\n  \"couponCode\": \"\",\n  \"notes\": \"Please call before delivery\"\n}"
+              "raw": "{\n  \"paymentMethod\": \"online\",\n  \"orderSource\": \"app\",\n  \"customer\": {\n    \"name\": \"{{customerName}}\",\n    \"phone\": \"{{customerPhone}}\",\n    \"email\": \"{{customerEmail}}\"\n  },\n  \"shippingAddress\": {\n    \"line1\": \"12 MG Road\",\n    \"line2\": \"Near Temple\",\n    \"city\": \"Delhi\",\n    \"state\": \"Delhi\",\n    \"pincode\": \"110001\",\n    \"country\": \"India\"\n  },\n  \"items\": [\n    {\n      \"productId\": \"{{productId}}\",\n      \"variantId\": null,\n      \"quantity\": 1\n    }\n  ],\n  \"couponCode\": \"\",\n  \"notes\": \"App test order\"\n}"
             },
             "url": "{{baseUrl}}/store/orders",
-            "description": "Required first step. Saves storeOrderId, orderNumber, paymentToken. Fields: paymentMethod, customer(name,phone,email), shippingAddress(line1,line2,city,state,pincode,country), items(productId,variantId,quantity), couponCode, notes."
+            "description": "Required first step for online. Auto-saves storeOrderId, orderNumber, paymentToken.\nSend header X-Store-Client-Key (collection var storeClientKey).\nDo not send client prices — server calculates total.\nCOD max = ₹1500; above that use online."
           },
           "response": []
         },
@@ -109,15 +136,13 @@
           ],
           "request": {
             "method": "POST",
-            "header": [
-              { "key": "Content-Type", "value": "application/json" }
-            ],
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
             "body": {
               "mode": "raw",
               "raw": "{\n  \"paymentMethod\": \"online\",\n  \"customer\": {\n    \"name\": \"{{customerName}}\",\n    \"phone\": \"{{customerPhone}}\",\n    \"email\": \"{{customerEmail}}\"\n  },\n  \"shippingAddress\": {\n    \"line1\": \"12 MG Road\",\n    \"line2\": \"Near Temple\",\n    \"city\": \"Delhi\",\n    \"state\": \"Delhi\",\n    \"pincode\": \"110001\",\n    \"country\": \"India\"\n  },\n  \"items\": [\n    {\n      \"productId\": \"{{productId}}\",\n      \"variantId\": \"{{variantId}}\",\n      \"quantity\": 2\n    }\n  ],\n  \"couponCode\": \"{{couponCode}}\",\n  \"notes\": \"\"\n}"
             },
             "url": "{{baseUrl}}/store/orders",
-            "description": "Use when product has variants. Set variantId and optional couponCode."
+            "description": "Use when product has variants. Set collection vars variantId and optional couponCode."
           },
           "response": []
         },
@@ -141,72 +166,178 @@
           ],
           "request": {
             "method": "POST",
-            "header": [
-              { "key": "Content-Type", "value": "application/json" }
-            ],
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"paymentMethod\": \"cod\",\n  \"customer\": {\n    \"name\": \"{{customerName}}\",\n    \"phone\": \"{{customerPhone}}\",\n    \"email\": \"{{customerEmail}}\"\n  },\n  \"shippingAddress\": {\n    \"line1\": \"12 MG Road\",\n    \"line2\": \"Near Temple\",\n    \"city\": \"Delhi\",\n    \"state\": \"Delhi\",\n    \"pincode\": \"110001\",\n    \"country\": \"India\"\n  },\n  \"items\": [\n    {\n      \"productId\": \"{{productId}}\",\n      \"variantId\": null,\n      \"quantity\": 1\n    }\n  ],\n  \"couponCode\": \"\",\n  \"notes\": \"COD order\"\n}"
+              "raw": "{\n  \"paymentMethod\": \"cod\",\n  \"customer\": {\n    \"name\": \"{{customerName}}\",\n    \"phone\": \"{{customerPhone}}\",\n    \"email\": \"{{customerEmail}}\"\n  },\n  \"shippingAddress\": {\n    \"line1\": \"12 MG Road\",\n    \"line2\": \"Near Temple\",\n    \"city\": \"Delhi\",\n    \"state\": \"Delhi\",\n    \"pincode\": \"110001\",\n    \"country\": \"India\"\n  },\n  \"items\": [\n    {\n      \"productId\": \"{{productId}}\",\n      \"variantId\": null,\n      \"quantity\": 1\n    }\n  ],\n  \"couponCode\": \"\",\n  \"notes\": \"COD order from app\"\n}"
             },
             "url": "{{baseUrl}}/store/orders",
-            "description": "COD only. Do not call initiate after this."
+            "description": "COD only. Do NOT call initiate after this. No paymentToken."
           },
           "response": []
         }
       ]
     },
     {
-      "name": "3 Initiate Payment",
+      "name": "4 Initiate Payment",
       "item": [
         {
           "name": "POST Easebuzz Initiate",
           "request": {
             "method": "POST",
-            "header": [
-              { "key": "Content-Type", "value": "application/json" }
-            ],
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
             "body": {
               "mode": "raw",
               "raw": "{\n  \"storeOrderId\": \"{{storeOrderId}}\",\n  \"paymentToken\": \"{{paymentToken}}\",\n  \"phone\": \"{{customerPhone}}\"\n}"
             },
             "url": "{{baseUrl}}/store/payments/easebuzz/initiate",
-            "description": "Request fields: storeOrderId, paymentToken, phone. Open data.paymentUrl in browser or WebView."
+            "description": "Requires paymentToken from create order.\nOpen data.paymentUrl in browser / Custom Tab / WebView.\nHTTP 409 PAYMENT_IN_PROGRESS → do not pay again; poll status."
+          },
+          "response": []
+        },
+        {
+          "name": "POST Easebuzz Initiate (token as header)",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "X-Payment-Token", "value": "{{paymentToken}}" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"storeOrderId\": \"{{storeOrderId}}\",\n  \"phone\": \"{{customerPhone}}\"\n}"
+            },
+            "url": "{{baseUrl}}/store/payments/easebuzz/initiate",
+            "description": "Same as initiate, but paymentToken via X-Payment-Token header."
           },
           "response": []
         }
       ]
     },
     {
-      "name": "4 Cancel Unpaid",
+      "name": "5 Status Sync Cancel",
       "item": [
+        {
+          "name": "GET Payment Status (by token)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/store/payments/status?storeOrderId={{storeOrderId}}&paymentToken={{paymentToken}}",
+              "host": ["{{baseUrl}}"],
+              "path": ["store", "payments", "status"],
+              "query": [
+                { "key": "storeOrderId", "value": "{{storeOrderId}}" },
+                { "key": "paymentToken", "value": "{{paymentToken}}" }
+              ]
+            },
+            "description": "Poll after user returns from payment. Use uiState / shouldPoll / userMessage."
+          },
+          "response": []
+        },
+        {
+          "name": "GET Payment Status (orderNumber + phone)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/store/payments/status?orderNumber={{orderNumber}}&phone={{customerPhone}}",
+              "host": ["{{baseUrl}}"],
+              "path": ["store", "payments", "status"],
+              "query": [
+                { "key": "orderNumber", "value": "{{orderNumber}}" },
+                { "key": "phone", "value": "{{customerPhone}}" }
+              ]
+            },
+            "description": "Alternate when paymentToken not available."
+          },
+          "response": []
+        },
+        {
+          "name": "POST Easebuzz Sync",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"storeOrderId\": \"{{storeOrderId}}\",\n  \"paymentToken\": \"{{paymentToken}}\",\n  \"phone\": \"{{customerPhone}}\"\n}"
+            },
+            "url": "{{baseUrl}}/store/payments/easebuzz/sync",
+            "description": "Ask backend to check Easebuzz. Use on app resume / back / timeout / still processing."
+          },
+          "response": []
+        },
+        {
+          "name": "POST Payments Sync (alias)",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"storeOrderId\": \"{{storeOrderId}}\",\n  \"paymentToken\": \"{{paymentToken}}\",\n  \"phone\": \"{{customerPhone}}\"\n}"
+            },
+            "url": "{{baseUrl}}/store/payments/sync",
+            "description": "Same handler as easebuzz/sync."
+          },
+          "response": []
+        },
         {
           "name": "POST Cancel Unpaid",
           "request": {
             "method": "POST",
-            "header": [
-              { "key": "Content-Type", "value": "application/json" }
-            ],
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
             "body": {
               "mode": "raw",
               "raw": "{\n  \"storeOrderId\": \"{{storeOrderId}}\",\n  \"paymentToken\": \"{{paymentToken}}\",\n  \"phone\": \"{{customerPhone}}\"\n}"
             },
             "url": "{{baseUrl}}/store/payments/cancel-unpaid",
-            "description": "Call if initiate fails after create order. Fields: storeOrderId, paymentToken, phone."
+            "description": "Call if initiate fails or user abandons unpaid online order. Restores stock."
           },
           "response": []
         }
       ]
     },
     {
-      "name": "5 Track Order",
+      "name": "6 Track Order",
       "item": [
         {
           "name": "GET Track Order",
           "request": {
             "method": "GET",
             "header": [],
-            "url": "{{baseUrl}}/store/orders/{{orderNumber}}?phone={{customerPhone}}",
-            "description": "Path: orderNumber. Query: phone."
+            "url": {
+              "raw": "{{baseUrl}}/store/orders/{{orderNumber}}?phone={{customerPhone}}",
+              "host": ["{{baseUrl}}"],
+              "path": ["store", "orders", "{{orderNumber}}"],
+              "query": [{ "key": "phone", "value": "{{customerPhone}}" }]
+            },
+            "description": "Same as website track page. Path: orderNumber. Query: phone."
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "7 DO NOT CALL FROM APP",
+      "item": [
+        {
+          "name": "Easebuzz return (backend only)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/store/payments/easebuzz/return",
+            "description": "Gateway redirect target. App must NOT call this."
+          },
+          "response": []
+        },
+        {
+          "name": "Easebuzz webhook (backend only)",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{}" },
+            "url": "{{baseUrl}}/store/payments/easebuzz/webhook",
+            "description": "Server-to-server from Easebuzz. App must NEVER call this."
           },
           "response": []
         }

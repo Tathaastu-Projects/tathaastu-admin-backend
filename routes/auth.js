@@ -4,7 +4,12 @@ const {
   signAdminToken,
   requireAdminAuth,
   publicAdmin,
+  adminPasswordVersion,
 } = require("../middleware/adminAuth");
+
+function bumpPasswordVersion(admin) {
+  admin.passwordVersion = adminPasswordVersion(admin) + 1;
+}
 
 const router = express.Router();
 
@@ -68,6 +73,7 @@ router.post("/bootstrap", async (req, res) => {
       name,
       email,
       passwordHash,
+      passwordVersion: 1,
       role: "admin",
       isActive: true,
       isDefault: false,
@@ -221,6 +227,7 @@ router.post("/admins", requireAdminAuth, async (req, res) => {
       name,
       email,
       passwordHash,
+      passwordVersion: 1,
       role,
       isActive: true,
       isDefault: false,
@@ -308,6 +315,7 @@ router.put("/admins/:id", requireAdminAuth, async (req, res) => {
     admin.role = role;
     if (password) {
       admin.passwordHash = await AdminUser.hashPassword(password);
+      bumpPasswordVersion(admin);
     }
     await admin.save();
     res.json({ success: true, data: publicAdmin(admin), message: "Account updated" });

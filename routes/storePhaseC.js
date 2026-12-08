@@ -91,35 +91,32 @@ function publicCustomer(customer) {
   };
 }
 
-function digitsOnly(value) {
-  return String(value || "").replace(/\D/g, "");
-}
-
-/** Normalize India mobile to E.164 (+91XXXXXXXXXX) or empty if invalid. */
-function toE164Phone(value) {
-  const digits = digitsOnly(value);
-  if (digits.length === 10) return `+91${digits}`;
-  if (digits.length === 12 && digits.startsWith("91")) return `+${digits}`;
-  if (String(value || "").trim().startsWith("+") && digits.length >= 10) {
-    return `+${digits}`;
-  }
-  return "";
-}
-
-function phoneLast10(value) {
-  const digits = digitsOnly(value);
-  return digits.length >= 10 ? digits.slice(-10) : "";
-}
+const {
+  digitsOnly,
+  phoneLast10,
+  toE164Phone,
+  phoneLookupVariants,
+} = require("../lib/phone");
 
 async function findCustomerByPhone(phoneInput) {
   const last10 = phoneLast10(phoneInput);
-  const e164 = toE164Phone(phoneInput);
   if (!last10) return null;
 
-  let customer = e164 ? await StoreCustomer.findOne({ phone: e164 }) : null;
-  if (!customer) customer = await StoreCustomer.findOne({ phone: last10 });
-  if (!customer) customer = await StoreCustomer.findOne({ phone: `+91${last10}` });
-  if (!customer) customer = await StoreCustomer.findOne({ phone: new RegExp(`${last10}$`) });
+  for (const variant of phoneLookupVariants(phoneInput)) {
+    const customer = await StoreCustomer.findOne({ phone: variant });
+    if (customer) return customer;
+  }
+  return StoreCustomer.findOne({ phone: new RegExp(`${last10}$`) });
+}
+
+/** Persist canonical +91XXXXXXXXXX when we touch a matched customer. */
+async function canonicalizeCustomerPhone(customer) {
+  if (!customer) return customer;
+  const canonical = toE164Phone(customer.phone);
+  if (canonical && String(customer.phone || "") !== canonical) {
+    customer.phone = canonical;
+    await customer.save();
+  }
   return customer;
 }
 
@@ -303,11 +300,17 @@ router.post("/auth/firebase", async (req, res) => {
       });
     }
 
-    const phoneDisplay =
-      toE164Phone(phoneRaw) || (phoneRaw.startsWith("+") ? phoneRaw : `+${digitsOnly(phoneRaw)}`);
+    const phoneDisplay = toE164Phone(phoneRaw);
+    if (!phoneDisplay) {
+      return res.status(400).json({
+        success: false,
+        message: "Firebase account has no valid mobile number",
+      });
+    }
 
     let customer = await StoreCustomer.findOne({ firebaseUid });
     if (!customer) customer = await findCustomerByPhone(phoneDisplay);
+    if (customer) customer = await canonicalizeCustomerPhone(customer);
 
     let isNew = false;
 
@@ -379,7 +382,13 @@ router.put("/auth/me", requireStoreAuth, async (req, res) => {
     const customer = await StoreCustomer.findById(req.storeCustomer._id);
     if (!customer) return res.status(404).json({ success: false, message: "Not found" });
     if (req.body?.name) customer.name = String(req.body.name).trim();
-    if (req.body?.phone !== undefined) customer.phone = String(req.body.phone).trim();
+    if (req.body?.phone !== undefined) {
+      const normalized = toE164Phone(req.body.phone);
+      if (!normalized) {
+        return res.status(400).json({ success: false, message: "Enter a valid 10-digit mobile number" });
+      }
+      customer.phone = normalized;
+    }
     if (Array.isArray(req.body?.addresses)) customer.addresses = req.body.addresses;
     await customer.save();
     res.json({ success: true, data: publicCustomer(customer) });

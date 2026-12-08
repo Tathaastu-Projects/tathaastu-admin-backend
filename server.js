@@ -34,7 +34,15 @@ app.use(
     ],
     credentials: true,
     methods: ["GET", "HEAD", "PUT", "PATCH", "POST", "DELETE", "OPTIONS"],
-    allowedHeaders: ["Content-Type", "Authorization", "X-Guest-Id", "X-Payment-Token"],
+    allowedHeaders: [
+      "Content-Type",
+      "Authorization",
+      "X-Guest-Id",
+      "X-Payment-Token",
+      "X-Master-Key",
+      "X-Platform",
+      "X-App-Version",
+    ],
   }),
 );
 app.use(express.json({ limit: "10mb" }));
@@ -75,6 +83,7 @@ console.log(`📁 File database: ${DATA_DIR}`);
 console.log(`🖼️  Media storage: ${path.join(STORAGE_ROOT, "images")} (+ uploads/)`);
 
 app.use("/api/auth", require("./routes/auth"));
+app.use("/api/v1/master_auth", require("./routes/masterAuth"));
 app.use("/api/queries", require("./routes/queries"));
 app.use("/api/users", require("./routes/users"));
 app.use("/api/courses", require("./routes/courses"));

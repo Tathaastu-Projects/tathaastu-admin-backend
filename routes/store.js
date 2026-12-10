@@ -1197,6 +1197,9 @@ router.patch("/admin/orders/:id/status", requireAdminAuth, async (req, res) => {
     }
 
     order.status = status;
+    if (status === "delivered" && previous !== "delivered" && !order.deliveredAt) {
+      order.deliveredAt = new Date().toISOString();
+    }
     if (req.body?.adminNote !== undefined) {
       order.adminNote = String(req.body.adminNote || "");
     }

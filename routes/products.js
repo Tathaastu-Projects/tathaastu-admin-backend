@@ -333,7 +333,7 @@ router.get("/excel-template", (_req, res) => {
     const buffer = buildProductExcelTemplate();
     res.setHeader(
       "Content-Disposition",
-      'attachment; filename="Abhimantrit_Product_Bulk_Import_Format.xlsx"'
+      'attachment; filename="Siddhmantrit_Product_Bulk_Import_Format.xlsx"'
     );
     res.setHeader(
       "Content-Type",

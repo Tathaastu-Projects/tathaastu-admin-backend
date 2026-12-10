@@ -10,10 +10,12 @@ const StoreCoupon = require("../models/StoreCoupon");
 const StoreWishlist = require("../models/StoreWishlist");
 const StoreCart = require("../models/StoreCart");
 const StoreOrder = require("../models/StoreOrder");
+const StoreReturnRequest = require("../models/StoreReturnRequest");
 const Product = require("../models/Product");
 const { StoreBanner, StoreBlogPost, StorePage } = require("../models/StoreCms");
 const { findValidCoupon, computeCouponDiscount } = require("../lib/storeCoupons");
 const { signCustomerToken, optionalStoreAuth, requireStoreAuth } = require("../middleware/storeAuth");
+const { requireAdminAuth } = require("../middleware/adminAuth");
 const { restoreStock } = require("../lib/storeStock");
 const {
   uploadBannerImage,
@@ -413,6 +415,276 @@ router.get("/auth/orders", requireStoreAuth, async (req, res) => {
   }
 });
 
+/* ------------------------ Returns & replacements ------------------------ */
+
+const RETURN_TYPES = ["return", "replace"];
+const RETURN_REASONS = ["damaged", "defective", "incorrect", "missing", "other"];
+const RETURN_STATUSES = ["pending", "reviewing", "approved", "rejected", "completed"];
+/** Days after delivery during which customers can submit return/replace requests in-app. */
+const RETURN_WINDOW_DAYS = 7;
+
+function customerOrderFilter(customer) {
+  const email = customer.email;
+  const phone = String(customer.phone || "").replace(/\D/g, "");
+  const filter = {
+    isDeleted: { $ne: true },
+    $or: [{ "customer.email": email }],
+  };
+  if (phone.length >= 10) filter.$or.push({ "customer.phone": new RegExp(`${phone}$`) });
+  if (customer._id) {
+    filter.$or.push({ customerId: String(customer._id) });
+    filter.$or.push({ customerId: customer._id });
+  }
+  return filter;
+}
+
+function orderEligibleForReturn(order) {
+  if (!order || order.status !== "delivered") {
+    return { ok: false, message: "Return or replacement is available only after the order is delivered." };
+  }
+  const anchor = order.deliveredAt || order.updatedAt || order.createdAt;
+  const deliveredMs = anchor ? new Date(anchor).getTime() : NaN;
+  if (!Number.isFinite(deliveredMs)) {
+    return { ok: false, message: "Could not verify delivery date for this order." };
+  }
+  const windowMs = RETURN_WINDOW_DAYS * 24 * 60 * 60 * 1000;
+  if (Date.now() - deliveredMs > windowMs) {
+    return {
+      ok: false,
+      message: `Return or replacement requests are accepted within ${RETURN_WINDOW_DAYS} days of delivery. Please contact support.`,
+    };
+  }
+  return { ok: true };
+}
+
+function publicReturnRequest(doc) {
+  if (!doc) return null;
+  return {
+    id: String(doc._id),
+    type: doc.type,
+    reason: doc.reason,
+    status: doc.status || "pending",
+    orderId: doc.orderId ? String(doc.orderId) : "",
+    orderNumber: doc.orderNumber || "",
+    productId: doc.productId ? String(doc.productId) : "",
+    productTitle: doc.productTitle || "",
+    variantLabel: doc.variantLabel || "",
+    quantity: Number(doc.quantity) || 1,
+    notes: doc.notes || "",
+    adminNote: doc.adminNote || "",
+    createdAt: doc.createdAt,
+    updatedAt: doc.updatedAt,
+  };
+}
+
+/**
+ * GET /api/store/auth/returns
+ */
+router.get("/auth/returns", requireStoreAuth, async (req, res) => {
+  try {
+    const rows = await StoreReturnRequest.find({
+      customerId: String(req.storeCustomer._id),
+    })
+      .sort({ createdAt: -1 })
+      .limit(50);
+    res.json({ success: true, data: rows.map(publicReturnRequest) });
+  } catch (error) {
+    console.error("List returns error:", error);
+    res.status(500).json({ success: false, message: "Failed to load return requests" });
+  }
+});
+
+/**
+ * POST /api/store/auth/returns
+ * Body: { type, reason, orderId | orderNumber, productId?, notes?, quantity? }
+ */
+router.post("/auth/returns", requireStoreAuth, async (req, res) => {
+  try {
+    const type = String(req.body?.type || "").trim().toLowerCase();
+    const reason = String(req.body?.reason || "").trim().toLowerCase();
+    const notes = String(req.body?.notes || "").trim().slice(0, 2000);
+    const orderId = String(req.body?.orderId || "").trim();
+    const orderNumber = String(req.body?.orderNumber || "").trim().toUpperCase();
+    const productId = String(req.body?.productId || "").trim();
+    const quantity = Math.max(1, Math.min(99, Number(req.body?.quantity) || 1));
+
+    if (!RETURN_TYPES.includes(type)) {
+      return res.status(400).json({ success: false, message: "type must be return or replace" });
+    }
+    if (!RETURN_REASONS.includes(reason)) {
+      return res.status(400).json({
+        success: false,
+        message: `reason must be one of: ${RETURN_REASONS.join(", ")}`,
+      });
+    }
+    if (!orderId && !orderNumber) {
+      return res.status(400).json({ success: false, message: "orderId or orderNumber is required" });
+    }
+    if (reason === "other" && notes.length < 10) {
+      return res.status(400).json({
+        success: false,
+        message: "Please describe the issue in a few words (at least 10 characters).",
+      });
+    }
+
+    const ownership = customerOrderFilter(req.storeCustomer);
+    let order = null;
+    if (orderId) {
+      order = await StoreOrder.findOne({ ...ownership, _id: orderId });
+    }
+    if (!order && orderNumber) {
+      order = await StoreOrder.findOne({ ...ownership, orderNumber });
+    }
+    if (!order) {
+      return res.status(404).json({ success: false, message: "Order not found" });
+    }
+
+    const eligibility = orderEligibleForReturn(order);
+    if (!eligibility.ok) {
+      return res.status(400).json({ success: false, message: eligibility.message });
+    }
+
+    const items = Array.isArray(order.items) ? order.items : [];
+    let item = null;
+    if (productId) {
+      item = items.find((row) => String(row.productId) === productId) || null;
+      if (!item) {
+        return res.status(400).json({ success: false, message: "Selected product is not part of this order" });
+      }
+    } else if (items.length === 1) {
+      item = items[0];
+    } else if (!items.length) {
+      return res.status(400).json({ success: false, message: "This order has no items to return" });
+    } else {
+      return res.status(400).json({ success: false, message: "Select which product to return or replace" });
+    }
+
+    const resolvedProductId = String(item.productId || productId || "");
+    const openStatuses = ["pending", "reviewing", "approved"];
+    const existing = await StoreReturnRequest.findOne({
+      customerId: String(req.storeCustomer._id),
+      orderId: String(order._id),
+      productId: resolvedProductId,
+      type,
+      status: { $in: openStatuses },
+    });
+    if (existing) {
+      return res.status(409).json({
+        success: false,
+        message: `You already have an open ${type} request for this item.`,
+        data: publicReturnRequest(existing),
+      });
+    }
+
+    const maxQty = Math.max(1, Number(item.quantity) || 1);
+    const qty = Math.min(quantity, maxQty);
+
+    const created = await StoreReturnRequest.create({
+      type,
+      reason,
+      status: "pending",
+      orderId: String(order._id),
+      orderNumber: order.orderNumber,
+      customerId: String(req.storeCustomer._id),
+      customerName: req.storeCustomer.name || order.customer?.name || "",
+      customerEmail: req.storeCustomer.email || order.customer?.email || "",
+      customerPhone: req.storeCustomer.phone || order.customer?.phone || "",
+      productId: resolvedProductId,
+      productTitle: item.title || "",
+      productSlug: item.slug || "",
+      productImage: item.image || "",
+      variantId: item.variantId ? String(item.variantId) : "",
+      variantLabel: item.variantLabel || "",
+      quantity: qty,
+      notes,
+      adminNote: "",
+      source: "store_account",
+    });
+
+    res.status(201).json({
+      success: true,
+      data: publicReturnRequest(created),
+      message:
+        type === "replace"
+          ? "Replacement request submitted. Our team will review it shortly."
+          : "Return request submitted. Our team will review it shortly.",
+    });
+  } catch (error) {
+    console.error("Create return request error:", error);
+    res.status(500).json({ success: false, message: "Failed to submit request" });
+  }
+});
+
+/**
+ * GET /api/store/admin/returns
+ */
+router.get("/admin/returns", requireAdminAuth, async (req, res) => {
+  try {
+    const { status, type, page = 1, limit = 30 } = req.query;
+    const filter = {};
+    if (RETURN_STATUSES.includes(String(status || ""))) filter.status = String(status);
+    if (RETURN_TYPES.includes(String(type || ""))) filter.type = String(type);
+
+    const pageNum = Math.max(Number(page) || 1, 1);
+    const limitNum = Math.min(Math.max(Number(limit) || 30, 1), 100);
+    const skip = (pageNum - 1) * limitNum;
+
+    const [rows, total] = await Promise.all([
+      StoreReturnRequest.find(filter).sort({ createdAt: -1 }).skip(skip).limit(limitNum),
+      StoreReturnRequest.countDocuments(filter),
+    ]);
+
+    res.json({
+      success: true,
+      data: rows.map((row) => ({
+        ...publicReturnRequest(row),
+        customerName: row.customerName || "",
+        customerEmail: row.customerEmail || "",
+        customerPhone: row.customerPhone || "",
+        productImage: row.productImage || "",
+        productSlug: row.productSlug || "",
+      })),
+      pagination: {
+        page: pageNum,
+        limit: limitNum,
+        total,
+        pages: Math.max(1, Math.ceil(total / limitNum)),
+      },
+    });
+  } catch (error) {
+    console.error("Admin list returns error:", error);
+    res.status(500).json({ success: false, message: "Failed to load return requests" });
+  }
+});
+
+/**
+ * PATCH /api/store/admin/returns/:id
+ * Body: { status, adminNote? }
+ */
+router.patch("/admin/returns/:id", requireAdminAuth, async (req, res) => {
+  try {
+    const status = String(req.body?.status || "").trim().toLowerCase();
+    if (!RETURN_STATUSES.includes(status)) {
+      return res.status(400).json({
+        success: false,
+        message: `status must be one of: ${RETURN_STATUSES.join(", ")}`,
+      });
+    }
+    const row = await StoreReturnRequest.findById(req.params.id);
+    if (!row) return res.status(404).json({ success: false, message: "Not found" });
+
+    row.status = status;
+    if (req.body?.adminNote !== undefined) {
+      row.adminNote = String(req.body.adminNote || "").trim().slice(0, 2000);
+    }
+    await row.save();
+    res.json({ success: true, data: publicReturnRequest(row) });
+  } catch (error) {
+    console.error("Admin patch return error:", error);
+    res.status(500).json({ success: false, message: "Failed to update return request" });
+  }
+});
+
 /* ------------------------ Reviews ------------------------ */
 
 const { findListedProductByPath } = require("../lib/findStoreProduct");
@@ -775,7 +1047,6 @@ const {
   processEasebuzzWebhook,
   processEasebuzzBrowserReturn,
 } = require("../lib/easebuzzPayments");
-const { requireAdminAuth } = require("../middleware/adminAuth");
 const {
   verifyOrderPaymentToken,
   phonesMatch,
@@ -2894,7 +3165,7 @@ async function writeAboutSection(section) {
     { slug: ABOUT_SLUG },
     {
       $set: {
-        title: "About Abhimantrit",
+        title: "About Siddhmantrit",
         content: JSON.stringify({
           image: section.image,
           videoUrl: section.videoUrl || "",
@@ -2997,9 +3268,9 @@ const DEFAULT_HOME_FAQS = [
       "Choosing a gemstone can be personal. In Vedic astrology, suitability may depend on factors in an individual's birth chart rather than only their zodiac sign. If you are unsure, you can seek personalised guidance before making your choice.",
   },
   {
-    question: "Are Abhimantrit gemstones authentic?",
+    question: "Are Siddhmantrit gemstones authentic?",
     answer:
-      "At Abhimantrit, we bring together natural and authentic gemstones, carefully selected for their quality and traditional significance. Where applicable, certification details are provided to help you understand and choose your gemstone with confidence.",
+      "At Siddhmantrit, we bring together natural and authentic gemstones, carefully selected for their quality and traditional significance. Where applicable, certification details are provided to help you understand and choose your gemstone with confidence.",
   },
   {
     question: "What does a gemstone certificate tell me?",
@@ -3007,14 +3278,14 @@ const DEFAULT_HOME_FAQS = [
       "A gemstone certificate provides important details about the stone and its characteristics, as assessed by a recognised certifying laboratory. The information may vary depending on the gemstone and certification authority. You can review the certificate provided with your gemstone for a clearer understanding of your purchase.",
   },
   {
-    question: "Are Abhimantrit Rudraksha original?",
+    question: "Are Siddhmantrit Rudraksha original?",
     answer:
-      "Yes. Abhimantrit offers original Rudraksha, carefully selected for authenticity and quality. Where applicable, product-specific certification and authenticity details are provided, along with information about the Rudraksha’s Mukhi and traditional associations.",
+      "Yes. Siddhmantrit offers original Rudraksha, carefully selected for authenticity and quality. Where applicable, product-specific certification and authenticity details are provided, along with information about the Rudraksha’s Mukhi and traditional associations.",
   },
   {
     question: "What is gemstone energisation?",
     answer:
-      "Gemstone energisation is a traditional practice rooted in Vedic traditions. At Abhimantrit, gemstones may be energised through traditional rituals as part of their spiritual preparation. It is a meaningful part of the journey, rather than a guarantee of any specific life outcome.",
+      "Gemstone energisation is a traditional practice rooted in Vedic traditions. At Siddhmantrit, gemstones may be energised through traditional rituals as part of their spiritual preparation. It is a meaningful part of the journey, rather than a guarantee of any specific life outcome.",
   },
   {
     question: "How do I choose the right Rudraksha?",
@@ -3492,7 +3763,7 @@ router.delete("/admin/featured-finds/image", async (_req, res) => {
   }
 });
 
-/* ------------------------ How Abhimantrit (4 circular steps) ------------------------ */
+/* ------------------------ How Siddhmantrit (4 circular steps) ------------------------ */
 
 function removeHowFile(fileUrl) {
   if (!fileUrl || !String(fileUrl).startsWith("/uploads/how-abhimantrit/")) return;
@@ -3542,7 +3813,7 @@ async function writeHowAbhimantrit(section) {
     { slug: HOW_ABHIMANTRIT_SLUG },
     {
       $set: {
-        title: "How Abhimantrit",
+        title: "How Siddhmantrit",
         content: JSON.stringify(section),
         isActive: true,
       },
@@ -3556,8 +3827,8 @@ router.get("/admin/how-abhimantrit", async (_req, res) => {
   try {
     res.json({ success: true, data: await readHowAbhimantrit() });
   } catch (error) {
-    console.error("Load How Abhimantrit error:", error);
-    res.status(500).json({ success: false, message: "Failed to load How Abhimantrit" });
+    console.error("Load How Siddhmantrit error:", error);
+    res.status(500).json({ success: false, message: "Failed to load How Siddhmantrit" });
   }
 });
 
@@ -3595,8 +3866,8 @@ router.put("/admin/how-abhimantrit", async (req, res) => {
     require("../lib/responseCache").invalidatePrefix("store:");
     res.json({ success: true, data: section });
   } catch (error) {
-    console.error("Update How Abhimantrit error:", error);
-    res.status(500).json({ success: false, message: "Failed to update How Abhimantrit" });
+    console.error("Update How Siddhmantrit error:", error);
+    res.status(500).json({ success: false, message: "Failed to update How Siddhmantrit" });
   }
 });
 
@@ -3631,7 +3902,7 @@ router.put("/admin/how-abhimantrit/steps/:id", (req, res) => {
       require("../lib/responseCache").invalidatePrefix("store:");
       res.json({ success: true, data: section });
     } catch (error) {
-      console.error("Update How Abhimantrit step error:", error);
+      console.error("Update How Siddhmantrit step error:", error);
       res.status(500).json({ success: false, message: "Failed to update step image" });
     }
   });
@@ -3654,7 +3925,7 @@ router.delete("/admin/how-abhimantrit/steps/:id/image", async (req, res) => {
     require("../lib/responseCache").invalidatePrefix("store:");
     res.json({ success: true, data: section, message: "Image reset to default" });
   } catch (error) {
-    console.error("Delete How Abhimantrit step image error:", error);
+    console.error("Delete How Siddhmantrit step image error:", error);
     res.status(500).json({ success: false, message: "Failed to reset image" });
   }
 });
@@ -3987,7 +4258,7 @@ router.get("/content/hero-ticker", async (_req, res) => {
   }
 });
 
-/** GET /api/store/content/about — How Abhimantrit Elevates Your Life */
+/** GET /api/store/content/about — How Siddhmantrit Elevates Your Life */
 router.get("/content/about", async (_req, res) => {
   const { getOrCompute } = require("../lib/responseCache");
   try {

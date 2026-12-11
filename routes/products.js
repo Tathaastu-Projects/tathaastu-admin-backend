@@ -107,6 +107,68 @@ async function writeAudit({ product, action, actor, actorEmail, changes = {}, no
   });
 }
 
+/** Collect every image URL stored inside A+ modules (banner + feature items). */
+function collectAPlusImageUrls(modules) {
+  const urls = [];
+  if (!Array.isArray(modules)) return urls;
+  for (const mod of modules) {
+    const main = String(mod?.imageUrl || "").trim();
+    if (main) urls.push(main);
+    if (!Array.isArray(mod?.items)) continue;
+    for (const item of mod.items) {
+      const itemUrl = String(item?.imageUrl || "").trim();
+      if (itemUrl) urls.push(itemUrl);
+    }
+  }
+  return urls;
+}
+
+function normalizeAPlusModules(raw) {
+  if (!Array.isArray(raw)) return [];
+  const allowed = new Set(["banner", "imageText", "features", "benefitGrid"]);
+  return raw
+    .map((item, index) => {
+      const type = allowed.has(item?.type) ? item.type : null;
+      if (!type) return null;
+      const id = String(item?.id || `aplus-${Date.now()}-${index}`).trim();
+      const title = String(item?.title || "").trim();
+      const subtitle = String(item?.subtitle || "").trim();
+      const body = String(item?.body || "").trim();
+      const imageUrl = String(item?.imageUrl || "").trim();
+      const imageAlt = String(item?.imageAlt || title).trim();
+      const imagePosition = item?.imagePosition === "right" ? "right" : "left";
+      const items = Array.isArray(item?.items)
+        ? item.items
+            .map((row) => ({
+              imageUrl: String(row?.imageUrl || "").trim(),
+              title: String(row?.title || "").trim(),
+              body: String(row?.body || "").trim(),
+            }))
+            .filter((row) => row.imageUrl || row.title || row.body)
+            .slice(0, type === "features" ? 3 : 4)
+        : [];
+
+      // Drop empty shells so storefront stays clean
+      if (type === "banner" && !imageUrl && !title && !subtitle) return null;
+      if (type === "imageText" && !imageUrl && !title && !body) return null;
+      if ((type === "features" || type === "benefitGrid") && !items.length && !title) return null;
+
+      return {
+        id,
+        type,
+        title,
+        subtitle,
+        body,
+        imageUrl,
+        imageAlt,
+        imagePosition,
+        items,
+      };
+    })
+    .filter(Boolean)
+    .slice(0, 12);
+}
+
 /**
  * Fully remove a product: image files on disk, DB document, reviews, wishlist rows.
  * Keeps one final audit trail entry, then clears older audits for that product.
@@ -116,10 +178,13 @@ async function purgeProductCompletely(product, { actor, actorEmail, note = "Prod
   const snapshot = {
     title: product.title,
     sku: product.sku,
-    images: (product.images || []).map((img) => img?.url).filter(Boolean),
+    images: [
+      ...(product.images || []).map((img) => img?.url).filter(Boolean),
+      ...collectAPlusImageUrls(product.aPlusModules),
+    ],
   };
 
-  for (const url of snapshot.images) {
+  for (const url of [...new Set(snapshot.images)]) {
     try {
       await deleteUploadByUrl(url);
     } catch (fileErr) {
@@ -292,6 +357,8 @@ function normalizeProductPayload(body = {}) {
           .map((id) => id.trim())
           .filter(Boolean)
           .slice(0, 8),
+    // Per-product Amazon-style A+ visual modules (admin Product form → A+ Content)
+    aPlusModules: normalizeAPlusModules(body.aPlusModules),
   };
 }
 
@@ -799,13 +866,15 @@ router.post("/bulk-delete", async (req, res) => {
     // Cleanup images + related collections (best-effort; products are already gone)
     for (const product of products) {
       const id = String(product._id);
-      for (const img of product.images || []) {
-        if (img?.url) {
-          try {
-            await deleteUploadByUrl(img.url);
-          } catch (fileErr) {
-            console.warn("Bulk delete image warning:", fileErr.message);
-          }
+      const urls = [
+        ...(product.images || []).map((img) => img?.url).filter(Boolean),
+        ...collectAPlusImageUrls(product.aPlusModules),
+      ];
+      for (const url of [...new Set(urls)]) {
+        try {
+          await deleteUploadByUrl(url);
+        } catch (fileErr) {
+          console.warn("Bulk delete image warning:", fileErr.message);
         }
       }
       try {
@@ -925,12 +994,16 @@ router.put("/:id", async (req, res) => {
     Object.assign(product, payload, { updatedBy: actor });
     await product.save();
 
-    // Remove old image files that are no longer on the product (DB + disk/storage)
-    const beforeUrls = (before.images || []).map((img) => String(img?.url || "").trim()).filter(Boolean);
-    const afterUrls = new Set(
-      (product.images || []).map((img) => String(img?.url || "").trim()).filter(Boolean)
-    );
-    const removedUrls = beforeUrls.filter((url) => !afterUrls.has(url));
+    // Remove old gallery + A+ image files that are no longer on the product
+    const beforeUrls = [
+      ...(before.images || []).map((img) => String(img?.url || "").trim()).filter(Boolean),
+      ...collectAPlusImageUrls(before.aPlusModules),
+    ];
+    const afterUrls = new Set([
+      ...(product.images || []).map((img) => String(img?.url || "").trim()).filter(Boolean),
+      ...collectAPlusImageUrls(product.aPlusModules),
+    ]);
+    const removedUrls = [...new Set(beforeUrls)].filter((url) => !afterUrls.has(url));
     for (const url of removedUrls) {
       try {
         await deleteUploadByUrl(url);
@@ -952,6 +1025,7 @@ router.put("/:id", async (req, res) => {
       "faqs",
       "tags",
       "contentSections",
+      "aPlusModules",
       "boughtTogetherProductIds",
       "isFeatured",
       "isBestSeller",

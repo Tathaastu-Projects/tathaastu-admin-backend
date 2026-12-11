@@ -271,4 +271,38 @@ router.patch("/:id/toggle-status", async (req, res) => {
   }
 });
 
+/**
+ * DELETE /api/users/:id
+ * Removes the website account only. Orders and their details stay.
+ */
+router.delete("/:id", async (req, res) => {
+  try {
+    const customer = await StoreCustomer.findById(req.params.id);
+    if (!customer) {
+      return res.status(404).json({ success: false, message: "User not found" });
+    }
+
+    const id = String(customer._id);
+    const [cartResult, wishlistResult] = await Promise.all([
+      StoreCart.deleteMany({ customerId: id }),
+      StoreWishlist.deleteMany({ customerId: id }),
+    ]);
+    await StoreCustomer.findByIdAndDelete(id);
+
+    res.json({
+      success: true,
+      message: "Account deleted. Orders were kept.",
+      data: {
+        id,
+        ordersKept: true,
+        cartsRemoved: Number(cartResult?.deletedCount || 0),
+        wishlistRemoved: Number(wishlistResult?.deletedCount || 0),
+      },
+    });
+  } catch (error) {
+    console.error("Delete store customer error:", error);
+    res.status(500).json({ success: false, message: "Failed to delete account" });
+  }
+});
+
 module.exports = router;

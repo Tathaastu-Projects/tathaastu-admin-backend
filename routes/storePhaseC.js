@@ -99,6 +99,11 @@ const {
   toE164Phone,
   phoneLookupVariants,
 } = require("../lib/phone");
+const {
+  ensureRemoteMasterUser,
+  isEnabled: isMasterAuthRemoteEnabled,
+} = require("../lib/masterAuthRemote");
+const { createObjectId } = require("../lib/fileDb");
 
 async function findCustomerByPhone(phoneInput) {
   const last10 = phoneLast10(phoneInput);
@@ -109,6 +114,40 @@ async function findCustomerByPhone(phoneInput) {
     if (customer) return customer;
   }
   return StoreCustomer.findOne({ phone: new RegExp(`${last10}$`) });
+}
+
+/**
+ * Hit remote master_auth (token cached + user) before local login/signup.
+ * Returns remote user_id so local store_customers._id stays identical.
+ */
+async function syncMasterAuthUser({ phone, name, email }) {
+  if (!isMasterAuthRemoteEnabled()) return null;
+  try {
+    return await ensureRemoteMasterUser({ phone, name, email });
+  } catch (error) {
+    console.error("master_auth remote sync failed:", error?.message || error);
+    const err = new Error(
+      error?.message || "Could not sync account with master auth. Please try again."
+    );
+    err.status = error?.httpStatus && error.httpStatus >= 400 ? 502 : 502;
+    err.code = error?.code || "master_auth_sync_failed";
+    throw err;
+  }
+}
+
+function masterAuthIdForCreate(remoteUserId) {
+  const id = String(remoteUserId || "").trim();
+  if (!id) return undefined;
+  // Prefer exact remote id (24-hex). Otherwise stable-hash so FK stays deterministic.
+  return createObjectId(id);
+}
+
+function masterAuthFail(res, error) {
+  return res.status(error?.status || 502).json({
+    success: false,
+    message: error?.message || "Master auth sync failed",
+    code: error?.code || "master_auth_sync_failed",
+  });
 }
 
 /** Persist canonical +91XXXXXXXXXX when we touch a matched customer. */
@@ -182,8 +221,28 @@ router.post("/auth/register", async (req, res) => {
       }
     }
 
+    // Remote master_auth first → same user_id in local DB (dual store).
+    let remote;
+    try {
+      remote = await syncMasterAuthUser({ phone: phoneE164 });
+    } catch (syncErr) {
+      return masterAuthFail(res, syncErr);
+    }
+
+    const remoteId = masterAuthIdForCreate(remote?.userId);
+    if (remoteId) {
+      const idTaken = await StoreCustomer.findById(remoteId);
+      if (idTaken) {
+        return res.status(409).json({
+          success: false,
+          message: "This mobile number is already registered. Sign in with OTP or password.",
+        });
+      }
+    }
+
     const passwordHash = await StoreCustomer.hashPassword(password);
     const customer = await StoreCustomer.create({
+      ...(remoteId ? { _id: remoteId } : {}),
       name,
       email,
       phone: phoneE164,
@@ -191,6 +250,8 @@ router.post("/auth/register", async (req, res) => {
       authProvider: "password",
       isActive: true,
       addresses: [],
+      masterUserId: remote?.userId || undefined,
+      source: remote?.skipped ? "password" : "master_auth_remote",
     });
     const token = signCustomerToken(customer);
     res.status(201).json({ success: true, data: { customer: publicCustomer(customer), token } });
@@ -232,6 +293,20 @@ router.post("/auth/login", async (req, res) => {
         message: "Invalid mobile/email or password",
       });
     }
+
+    // Keep remote + local in sync on every login (token cached → fast).
+    try {
+      const remote = await syncMasterAuthUser({
+        phone: customer.phone || phoneInput,
+      });
+      if (remote?.userId && String(customer.masterUserId || "") !== String(remote.userId)) {
+        customer.masterUserId = remote.userId;
+        await customer.save();
+      }
+    } catch (syncErr) {
+      return masterAuthFail(res, syncErr);
+    }
+
     const token = signCustomerToken(customer);
     res.json({ success: true, data: { customer: publicCustomer(customer), token } });
   } catch (error) {
@@ -316,6 +391,14 @@ router.post("/auth/firebase", async (req, res) => {
 
     let isNew = false;
 
+    // Remote master_auth before local create/login — same user_id both sides.
+    let remote;
+    try {
+      remote = await syncMasterAuthUser({ phone: phoneDisplay });
+    } catch (syncErr) {
+      return masterAuthFail(res, syncErr);
+    }
+
     if (mode === "register") {
       if (customer) {
         return res.status(409).json({
@@ -339,9 +422,21 @@ router.post("/auth/firebase", async (req, res) => {
         }
       }
 
+      const remoteId = masterAuthIdForCreate(remote?.userId);
+      if (remoteId) {
+        const idTaken = await StoreCustomer.findById(remoteId);
+        if (idTaken) {
+          return res.status(409).json({
+            success: false,
+            message: "This mobile number is already registered. Please sign in with OTP or password.",
+          });
+        }
+      }
+
       isNew = true;
       const passwordHash = await StoreCustomer.hashPassword(passwordInput);
       customer = await StoreCustomer.create({
+        ...(remoteId ? { _id: remoteId } : {}),
         name: nameInput,
         email: emailInput || placeholderEmailForPhone(last10),
         phone: phoneDisplay,
@@ -350,6 +445,8 @@ router.post("/auth/firebase", async (req, res) => {
         authProvider: "firebase",
         isActive: true,
         addresses: [],
+        masterUserId: remote?.userId || undefined,
+        source: remote?.skipped ? "firebase" : "master_auth_remote",
       });
     } else {
       if (!customer || customer.isActive === false) {
@@ -360,6 +457,9 @@ router.post("/auth/firebase", async (req, res) => {
       }
       customer.firebaseUid = firebaseUid;
       customer.phone = phoneDisplay;
+      if (remote?.userId && String(customer.masterUserId || "") !== String(remote.userId)) {
+        customer.masterUserId = remote.userId;
+      }
       await customer.save();
     }
 
@@ -2049,9 +2149,10 @@ router.get("/content/home", async (req, res) => {
           readScreenToSpace(),
           readTestimonials(),
           readRashiLogos(),
+          readIntentionIcons(),
         );
       } else {
-        tasks.push(null, null, null, null, null, null, null, null);
+        tasks.push(null, null, null, null, null, null, null, null, null);
       }
 
       const [
@@ -2068,6 +2169,7 @@ router.get("/content/home", async (req, res) => {
         screenToSpace,
         testimonials,
         rashiLogos,
+        intentionIcons,
       ] = await Promise.all(tasks);
 
       const slices = buildHomeProductSlices(listedProducts, {
@@ -2144,13 +2246,21 @@ router.get("/content/home", async (req, res) => {
           howAbhimantrit,
           screenToSpace: screenToSpaceWithProducts,
           testimonials: testimonials || [],
-          intentions: INTENTIONS.map((name) => ({
-            id: name,
-            label: name === "Relationship" ? "Love" : name,
-            href: `/intention/${name.toLowerCase()}`,
-            color: intentionMeta[name]?.color || "#2F4F3E",
-            icon: intentionMeta[name]?.icon || "spark",
-          })),
+          intentions: INTENTIONS.map((name) => {
+            const iconRow =
+              (intentionIcons || []).find(
+                (item) => String(item.id).toLowerCase() === String(name).toLowerCase(),
+              ) || null;
+            return {
+              id: name,
+              label: name,
+              href: `/intention/${name.toLowerCase()}`,
+              color: iconRow?.color || intentionMeta[name]?.color || "#2F4F3E",
+              icon: intentionMeta[name]?.icon || "spark",
+              image: iconRow?.image || "",
+              description: iconRow?.description || "",
+            };
+          }),
           intentionProducts: slices.intentionProducts,
           rashiProducts: slices.rashiProducts,
           rashiLogos: rashiLogos || [],
@@ -2483,6 +2593,13 @@ const {
   serializeRashiLogos,
 } = require("../lib/siteRashiLogos");
 
+const {
+  INTENTION_ICONS_SLUG,
+  intentionById,
+  parseIntentionIcons,
+  serializeIntentionIcons,
+} = require("../lib/siteIntentionIcons");
+
 async function readVideoSpeed() {
   const page = await StorePage.findOne({ slug: VIDEO_SPEED_SLUG }).select("content").lean();
   return parseVideoSpeed(page?.content || "");
@@ -2504,6 +2621,27 @@ async function writeRashiLogos(items) {
         isActive: true,
       },
       $setOnInsert: { slug: RASHI_LOGOS_SLUG },
+    },
+    { upsert: true }
+  );
+}
+
+async function readIntentionIcons() {
+  const page = await StorePage.findOne({ slug: INTENTION_ICONS_SLUG }).select("content").lean();
+  return parseIntentionIcons(page?.content || "");
+}
+
+async function writeIntentionIcons(items) {
+  const content = serializeIntentionIcons(items);
+  await StorePage.findOneAndUpdate(
+    { slug: INTENTION_ICONS_SLUG },
+    {
+      $set: {
+        title: "Shop by Intention icons",
+        content,
+        isActive: true,
+      },
+      $setOnInsert: { slug: INTENTION_ICONS_SLUG },
     },
     { upsert: true }
   );
@@ -2634,6 +2772,90 @@ router.delete("/admin/rashi-logos/:id/logo", async (req, res) => {
   } catch (error) {
     console.error("Delete rashi logo error:", error);
     res.status(500).json({ success: false, message: "Failed to clear rashi logo" });
+  }
+});
+
+router.get("/admin/intention-icons", async (_req, res) => {
+  try {
+    const data = await readIntentionIcons();
+    res.json({ success: true, data });
+  } catch (error) {
+    console.error("Load intention icons error:", error);
+    res.status(500).json({ success: false, message: "Failed to load intention icons" });
+  }
+});
+
+router.put("/admin/intention-icons/:id", (req, res) => {
+  uploadBannerImage.single("icon")(req, res, async (uploadError) => {
+    if (uploadError) {
+      return res.status(400).json({ success: false, message: uploadError.message || "Upload failed" });
+    }
+    try {
+      const base = intentionById(req.params.id);
+      if (!base) {
+        if (req.file) removeBannerFile(`/uploads/banners/${req.file.filename}`);
+        return res.status(404).json({ success: false, message: "Intention not found" });
+      }
+      const items = await readIntentionIcons();
+      const current = items.find((item) => item.id === base.id);
+      let image = current?.image || "";
+      if (req.file) {
+        const nextImage = `/uploads/banners/${req.file.filename}`;
+        if (image && image !== nextImage && String(image).startsWith("/uploads/banners/")) {
+          removeBannerFile(image);
+        }
+        image = nextImage;
+      } else {
+        const pasted = String(req.body?.image || "").trim();
+        if (pasted) {
+          if (image && image !== pasted && String(image).startsWith("/uploads/banners/")) {
+            removeBannerFile(image);
+          }
+          image = pasted;
+        }
+      }
+      if (!image && !req.file) {
+        return res.status(400).json({ success: false, message: "Upload an icon image" });
+      }
+      const next = items.map((item) => (item.id === base.id ? { ...item, image } : item));
+      await writeIntentionIcons(next);
+      try {
+        require("../lib/responseCache").invalidatePrefix("store:");
+      } catch (_e) {
+        /* ignore */
+      }
+      const saved = (await readIntentionIcons()).find((item) => item.id === base.id);
+      res.json({ success: true, message: "Intention icon updated", data: saved });
+    } catch (error) {
+      console.error("Update intention icon error:", error);
+      res.status(500).json({ success: false, message: "Failed to update intention icon" });
+    }
+  });
+});
+
+router.delete("/admin/intention-icons/:id/icon", async (req, res) => {
+  try {
+    const base = intentionById(req.params.id);
+    if (!base) {
+      return res.status(404).json({ success: false, message: "Intention not found" });
+    }
+    const items = await readIntentionIcons();
+    const current = items.find((item) => item.id === base.id);
+    if (current?.image && String(current.image).startsWith("/uploads/banners/")) {
+      removeBannerFile(current.image);
+    }
+    const next = items.map((item) => (item.id === base.id ? { ...item, image: "" } : item));
+    await writeIntentionIcons(next);
+    try {
+      require("../lib/responseCache").invalidatePrefix("store:");
+    } catch (_e) {
+      /* ignore */
+    }
+    const saved = (await readIntentionIcons()).find((item) => item.id === base.id);
+    res.json({ success: true, message: "Intention icon cleared", data: saved });
+  } catch (error) {
+    console.error("Delete intention icon error:", error);
+    res.status(500).json({ success: false, message: "Failed to clear intention icon" });
   }
 });
 
@@ -4064,6 +4286,7 @@ router.get("/content/intention", async (_req, res) => {
       const { buildHomeProductSlices } = require("../lib/homeProductSlices");
       const listed = (await peekCollection("products")).filter((p) => p && p.status === "listed");
       const slices = buildHomeProductSlices(listed);
+      const intentionIcons = await readIntentionIcons();
       const intentionMeta = {
         Peace: { color: "#7BA3A8", icon: "peace" },
         Wealth: { color: "#C6A15B", icon: "wealth" },
@@ -4078,13 +4301,21 @@ router.get("/content/intention", async (_req, res) => {
         body: {
           success: true,
           data: {
-            intentions: INTENTIONS.map((name) => ({
-              id: name,
-              label: name === "Relationship" ? "Love" : name,
-              href: `/intention/${name.toLowerCase()}`,
-              color: intentionMeta[name]?.color || "#2F4F3E",
-              icon: intentionMeta[name]?.icon || "spark",
-            })),
+            intentions: INTENTIONS.map((name) => {
+              const iconRow =
+                intentionIcons.find(
+                  (item) => String(item.id).toLowerCase() === String(name).toLowerCase(),
+                ) || null;
+              return {
+                id: name,
+                label: name,
+                href: `/intention/${name.toLowerCase()}`,
+                color: iconRow?.color || intentionMeta[name]?.color || "#2F4F3E",
+                icon: intentionMeta[name]?.icon || "spark",
+                image: iconRow?.image || "",
+                description: iconRow?.description || "",
+              };
+            }),
             intentionProducts: slices.intentionProducts || {},
           },
         },

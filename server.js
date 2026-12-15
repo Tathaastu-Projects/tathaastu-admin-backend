@@ -95,6 +95,7 @@ app.use("/api/remedies", require("./routes/remedies"));
 app.use("/api/products", require("./routes/products"));
 app.use("/api/store", require("./routes/store"));
 app.use("/api/store", require("./routes/storePhaseC"));
+app.use("/api/store", require("./routes/storeWallet"));
 
 app.get("/api/health", (req, res) => {
   res.json({

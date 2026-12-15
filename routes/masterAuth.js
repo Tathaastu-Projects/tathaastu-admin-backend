@@ -14,6 +14,11 @@ const {
   requireMasterKey,
   requireMasterScopedToken,
 } = require("../middleware/masterAuth");
+const {
+  ensureRemoteMasterUser,
+  isEnabled: isMasterAuthRemoteEnabled,
+} = require("../lib/masterAuthRemote");
+const { createObjectId } = require("../lib/fileDb");
 
 const router = express.Router();
 
@@ -105,7 +110,28 @@ router.post("/user", requireMasterScopedToken, async (req, res) => {
       });
     }
 
+    // Prefer Thirve remote master_auth so user_id matches across systems.
+    let remote = null;
+    if (isMasterAuthRemoteEnabled()) {
+      try {
+        remote = await ensureRemoteMasterUser({
+          phone: phoneE164,
+          countryCode: country_code,
+        });
+      } catch (remoteErr) {
+        console.error("master_auth remote (local route) failed:", remoteErr?.message || remoteErr);
+        return masterApiFail(res, {
+          status: 502,
+          code: remoteErr?.code || "master_auth_remote_failed",
+          message: remoteErr?.message || "Failed to sync remote master auth user",
+        });
+      }
+    }
+
     let customer = await findCustomerByPhone(phoneE164, country_code);
+    if (!customer && remote?.userId) {
+      customer = await StoreCustomer.findById(createObjectId(remote.userId));
+    }
 
     if (customer) {
       customer = await canonicalizeCustomerPhone(customer);
@@ -123,6 +149,10 @@ router.post("/user", requireMasterScopedToken, async (req, res) => {
           customer.email = email;
           dirty = true;
         }
+      }
+      if (remote?.userId && String(customer.masterUserId || "") !== String(remote.userId)) {
+        customer.masterUserId = remote.userId;
+        dirty = true;
       }
       if (dirty) await customer.save();
       return masterApiOk(res, publicUser(customer, { created: false }));
@@ -143,7 +173,9 @@ router.post("/user", requireMasterScopedToken, async (req, res) => {
       crypto.randomBytes(24).toString("base64url")
     );
 
+    const remoteId = remote?.userId ? createObjectId(remote.userId) : undefined;
     customer = await StoreCustomer.create({
+      ...(remoteId ? { _id: remoteId } : {}),
       name: name || "",
       email: email || placeholderEmailForPhone(phone_number),
       phone: phoneE164,
@@ -153,7 +185,8 @@ router.post("/user", requireMasterScopedToken, async (req, res) => {
       addresses: [],
       platform: String(req.headers["x-platform"] || "").trim() || "web",
       app_version: String(req.headers["x-app-version"] || "").trim() || "",
-      source: "master_auth_web",
+      source: remote?.skipped === false ? "master_auth_remote" : "master_auth_web",
+      masterUserId: remote?.userId || undefined,
     });
 
     return masterApiOk(res, publicUser(customer, { created: true }));

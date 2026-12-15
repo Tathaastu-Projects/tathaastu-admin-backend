@@ -121,14 +121,16 @@ async function buildDashboard() {
     color: statusColors[name] || "#9370DB",
   }));
 
-  const payCounts = { cod: 0, online: 0 };
+  const payCounts = { cod: 0, online: 0, wallet: 0 };
   for (const order of orders) {
-    const method = order.paymentMethod === "online" ? "online" : "cod";
+    const raw = String(order.paymentMethod || "cod").toLowerCase();
+    const method = raw === "online" ? "online" : raw === "wallet" ? "wallet" : "cod";
     payCounts[method] += 1;
   }
   const paymentSplit = [
     { name: "COD", value: payCounts.cod, color: "#D4AF37" },
     { name: "Online", value: payCounts.online, color: "#663399" },
+    { name: "Wallet", value: payCounts.wallet, color: "#0F3D2E" },
   ].filter((row) => row.value > 0);
 
   const activity = [];

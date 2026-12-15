@@ -191,7 +191,7 @@ router.get("/meta", async (_req, res) => {
         "page",
         "limit",
       ],
-      paymentMethods: ["cod", "online"],
+      paymentMethods: ["cod", "online", "wallet"],
       paymentGateway: process.env.PAYMENT_GATEWAY || "easebuzz",
       currency: "INR",
       trustBadges: [
@@ -765,7 +765,9 @@ router.post("/orders", optionalStoreAuth, async (req, res) => {
     const customer = body.customer || {};
     const shippingAddress = body.shippingAddress || {};
     const rawItems = Array.isArray(body.items) ? body.items : [];
-    const paymentMethod = body.paymentMethod === "online" ? "online" : "cod";
+    const rawPay = String(body.paymentMethod || "cod").trim().toLowerCase();
+    const paymentMethod =
+      rawPay === "online" ? "online" : rawPay === "wallet" ? "wallet" : "cod";
     const notes = String(body.notes || "").trim();
 
     const name = String(customer.name || req.storeCustomer?.name || "").trim();
@@ -775,8 +777,21 @@ router.post("/orders", optionalStoreAuth, async (req, res) => {
     // Placeholder emails (created for OTP sign-ups) are not real contact emails
     if (/@users\.abhimantrit\.local$/i.test(email)) email = "";
     const customerId = req.storeCustomer?._id ? String(req.storeCustomer._id) : "";
+    const walletUserId = String(
+      req.storeCustomer?.masterUserId || req.storeCustomer?._id || ""
+    ).trim();
     // Guest checkout = no signed-in store customer on this order
     const isGuest = !customerId;
+
+    if (paymentMethod === "wallet") {
+      if (!customerId || !walletUserId) {
+        return res.status(401).json({
+          success: false,
+          message: "Login required to pay with wallet",
+          code: "wallet_login_required",
+        });
+      }
+    }
     const pincode = normalizePhone(shippingAddress.pincode);
 
     if (!name || !phone) {
@@ -934,6 +949,72 @@ router.post("/orders", optionalStoreAuth, async (req, res) => {
       });
     }
 
+    // Wallet: check balance before reserving stock side-effects finalize
+    if (paymentMethod === "wallet") {
+      const { isEnabled, fetchWalletBalance } = require("../lib/masterAuthRemote");
+      if (!isEnabled()) {
+        for (const entry of decremented) {
+          try {
+            // eslint-disable-next-line no-await-in-loop
+            await restoreStock(entry.productId, entry.variantId, entry.quantity);
+          } catch (_e) {
+            /* ignore */
+          }
+        }
+        return res.status(503).json({
+          success: false,
+          message: "Wallet payments are temporarily unavailable",
+          code: "wallet_unavailable",
+        });
+      }
+      try {
+        const bal = await fetchWalletBalance({ userId: walletUserId });
+        if (Number(bal.availableBalance || 0) + 1e-9 < total) {
+          for (const entry of decremented) {
+            try {
+              // eslint-disable-next-line no-await-in-loop
+              await restoreStock(entry.productId, entry.variantId, entry.quantity);
+            } catch (_e) {
+              /* ignore */
+            }
+          }
+          if (couponCode) {
+            try {
+              await require("../models/StoreCoupon").findOneAndUpdate(
+                { code: couponCode },
+                { $inc: { usedCount: -1 } },
+              );
+            } catch (_e) {
+              /* ignore */
+            }
+          }
+          return res.status(400).json({
+            success: false,
+            message: `Insufficient wallet balance. Available ₹${Number(bal.availableBalance || 0).toFixed(2)}, needed ₹${total.toFixed(2)}.`,
+            code: "insufficient_wallet_balance",
+            data: {
+              availableBalance: bal.availableBalance,
+              required: total,
+            },
+          });
+        }
+      } catch (balErr) {
+        for (const entry of decremented) {
+          try {
+            // eslint-disable-next-line no-await-in-loop
+            await restoreStock(entry.productId, entry.variantId, entry.quantity);
+          } catch (_e) {
+            /* ignore */
+          }
+        }
+        return res.status(502).json({
+          success: false,
+          message: balErr?.message || "Could not verify wallet balance",
+          code: "wallet_balance_check_failed",
+        });
+      }
+    }
+
     const orderNumber = await generateOrderNumber();
     const order = await StoreOrder.create({
       orderNumber,
@@ -959,6 +1040,64 @@ router.post("/orders", optionalStoreAuth, async (req, res) => {
       notes,
       stockDecremented: true,
     });
+
+    // Debit wallet after order create (idempotent on order id)
+    if (paymentMethod === "wallet") {
+      const { debitWalletAmount } = require("../lib/masterAuthRemote");
+      try {
+        const debit = await debitWalletAmount({
+          userId: walletUserId,
+          amount: total,
+          platform: "STORE",
+          reason: "Store order payment",
+          idempotencyKey: `store-order-${order._id}`,
+        });
+        order.paymentStatus = "paid";
+        order.walletDebit = {
+          entryId: debit.entryId,
+          reference: debit.reference,
+          amount: debit.amount,
+          availableBalanceAfterDebit: debit.availableBalanceAfterDebit,
+          debitedAt: debit.createdAt || new Date().toISOString(),
+        };
+        order.paidAt = new Date().toISOString();
+        await order.save();
+      } catch (debitErr) {
+        console.error("Wallet debit failed for order:", order.orderNumber, debitErr?.message || debitErr);
+        for (const entry of decremented) {
+          try {
+            // eslint-disable-next-line no-await-in-loop
+            await restoreStock(entry.productId, entry.variantId, entry.quantity);
+          } catch (_e) {
+            /* ignore */
+          }
+        }
+        if (couponCode) {
+          try {
+            await require("../models/StoreCoupon").findOneAndUpdate(
+              { code: couponCode },
+              { $inc: { usedCount: -1 } },
+            );
+          } catch (_e) {
+            /* ignore */
+          }
+        }
+        try {
+          order.status = "cancelled";
+          order.paymentStatus = "failed";
+          order.stockDecremented = false;
+          order.notes = `${order.notes || ""}\nWallet debit failed: ${debitErr?.message || "unknown"}`.trim();
+          await order.save();
+        } catch (_e) {
+          /* ignore */
+        }
+        return res.status(402).json({
+          success: false,
+          message: debitErr?.message || "Wallet payment failed. Please try another method.",
+          code: debitErr?.code || "wallet_debit_failed",
+        });
+      }
+    }
 
     // Clear saved cart after successful order (releases soft reservations)
     try {
@@ -1007,9 +1146,13 @@ router.post("/orders", optionalStoreAuth, async (req, res) => {
         customer: order.customer,
         customerId: order.customerId || null,
         isGuest,
+        walletDebit: order.walletDebit || undefined,
         createdAt: order.createdAt,
       },
-      message: "Order placed successfully",
+      message:
+        paymentMethod === "wallet"
+          ? "Order placed and paid with wallet"
+          : "Order placed successfully",
     });
   } catch (error) {
     console.error("Create store order error:", error);

@@ -501,16 +501,12 @@ router.put("/auth/me", requireStoreAuth, async (req, res) => {
 
 router.get("/auth/orders", requireStoreAuth, async (req, res) => {
   try {
-    const email = req.storeCustomer.email;
-    const phone = String(req.storeCustomer.phone || "").replace(/\D/g, "");
-    const filter = {
-      isDeleted: { $ne: true },
-      $or: [{ "customer.email": email }],
-    };
-    if (phone.length >= 10) filter.$or.push({ "customer.phone": new RegExp(`${phone}$`) });
+    // Match by customerId + phone last-10 + email (wallet/online/COD all included).
+    const filter = customerOrderFilter(req.storeCustomer);
     const orders = await StoreOrder.find(filter).sort({ createdAt: -1 }).limit(50);
     res.json({ success: true, data: orders });
   } catch (error) {
+    console.error("auth/orders error:", error);
     res.status(500).json({ success: false, message: "Failed to load orders" });
   }
 });
@@ -524,18 +520,31 @@ const RETURN_STATUSES = ["pending", "reviewing", "approved", "rejected", "comple
 const RETURN_WINDOW_DAYS = 7;
 
 function customerOrderFilter(customer) {
-  const email = customer.email;
-  const phone = String(customer.phone || "").replace(/\D/g, "");
-  const filter = {
-    isDeleted: { $ne: true },
-    $or: [{ "customer.email": email }],
-  };
-  if (phone.length >= 10) filter.$or.push({ "customer.phone": new RegExp(`${phone}$`) });
-  if (customer._id) {
-    filter.$or.push({ customerId: String(customer._id) });
-    filter.$or.push({ customerId: customer._id });
+  const email = String(customer?.email || "").trim().toLowerCase();
+  const phoneDigits = String(customer?.phone || "").replace(/\D/g, "");
+  const last10 = phoneDigits.length >= 10 ? phoneDigits.slice(-10) : "";
+  const or = [];
+
+  // Prefer stable account id (covers wallet orders even if phone/email format differs)
+  if (customer?._id) {
+    or.push({ customerId: String(customer._id) });
+    or.push({ customerId: customer._id });
   }
-  return filter;
+  if (email && !email.includes("@users.abhimantrit.local")) {
+    or.push({ "customer.email": email });
+  }
+  if (last10) {
+    // Orders store 10-digit phone; account may be +91XXXXXXXXXX
+    or.push({ "customer.phone": last10 });
+    or.push({ "customer.phone": new RegExp(`${last10}$`) });
+    or.push({ "customer.phone": `+91${last10}` });
+    or.push({ "customer.phone": `91${last10}` });
+  }
+
+  return {
+    isDeleted: { $ne: true },
+    ...(or.length ? { $or: or } : { _id: "__never__" }),
+  };
 }
 
 function orderEligibleForReturn(order) {
@@ -1208,7 +1217,7 @@ router.get("/payments/config", (_req, res) => {
       iframe: cfg.iframe,
       currency: "INR",
       supportedModes: ["UPI", "CREDIT_CARD", "DEBIT_CARD", "NET_BANKING", "WALLET"],
-      paymentMethods: ["cod", "online"],
+      paymentMethods: ["cod", "online", "wallet"],
     },
   });
 });

@@ -34,4 +34,27 @@ module.exports = {
     "refundedAmountInr",
     "paymentToken", // not stored — issued HMAC to client only
   ],
+  /** Delhivery / carrier fulfillment (nested under `shipping`) */
+  SHIPPING_FIELDS: [
+    "shipping.carrier", // e.g. delhivery
+    "shipping.waybill", // AWB
+    "shipping.trackingUrl",
+    "shipping.carrierStatus", // Manifested / In Transit / Delivered …
+    "shipping.carrierStatusType",
+    "shipping.carrierLocation",
+    "shipping.expectedDelivery",
+    "shipping.pickupName",
+    "shipping.paymentMode", // COD / Prepaid
+    "shipping.createdAt",
+    "shipping.lastSyncedAt",
+    "shipping.cancelledAt",
+  ],
+  CANCELLATION_FIELDS: [
+    "cancelledAt",
+    "cancelledBy",
+    "cancellationReason",
+    "cancellationNotes",
+    "refundStatus",
+    "couponRolledBack",
+  ],
 };

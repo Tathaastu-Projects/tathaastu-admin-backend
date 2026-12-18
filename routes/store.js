@@ -25,6 +25,18 @@ const { decrementStock, restoreStock } = require("../lib/storeStock");
 const { optionalStoreAuth } = require("../middleware/storeAuth");
 const { requireAdminAuth, requireSuperAdmin } = require("../middleware/adminAuth");
 const StoreCart = require("../models/StoreCart");
+const {
+  getDelhiveryConfig,
+  getAccountCapabilities,
+  estimateDeliveryForPincode,
+  checkPincodeServiceability,
+} = require("../lib/delhivery");
+const {
+  createShipmentForOrder,
+  syncShipmentForOrder,
+  cancelShipmentForOrder,
+  reconcileOpenDelhiveryShipments,
+} = require("../lib/delhiverySync");
 
 const router = express.Router();
 
@@ -653,7 +665,7 @@ router.get("/products/:slug/bought-together", async (req, res) => {
 
 /**
  * POST /api/store/shipping/estimate
- * Simple pincode serviceability + ETA (rule-based; carrier integration later).
+ * Delhivery pincode serviceability + Expected TAT (falls back to rules if API down).
  */
 router.post("/shipping/estimate", async (req, res) => {
   try {
@@ -665,6 +677,22 @@ router.post("/shipping/estimate", async (req, res) => {
       });
     }
 
+    const paymentMode = String(req.body?.paymentMode || "").trim();
+    const cfg = getDelhiveryConfig();
+
+    if (cfg.configured) {
+      try {
+        const data = await estimateDeliveryForPincode(pincode, { paymentMode });
+        return res.json({
+          success: true,
+          data,
+        });
+      } catch (err) {
+        console.warn("[shipping/estimate] Delhivery error:", err.message || err);
+      }
+    }
+
+    // Fallback when Delhivery is not configured or temporarily unavailable
     const metroPrefixes = new Set(["11", "12", "40", "56", "60", "70", "50", "38", "14", "20"]);
     const prefix = pincode.slice(0, 2);
     const metro = metroPrefixes.has(prefix);
@@ -687,6 +715,7 @@ router.post("/shipping/estimate", async (req, res) => {
         daysMax,
         estimatedDate,
         message: `Usually delivered in ${daysMin}–${daysMax} days · Expected by ${estimatedDate}`,
+        source: "fallback",
       },
     });
   } catch (error) {
@@ -949,6 +978,44 @@ router.post("/orders", optionalStoreAuth, async (req, res) => {
       });
     }
 
+    // COD: verify destination pincode supports COD on Delhivery (when configured)
+    if (paymentMethod === "cod" && getDelhiveryConfig().configured) {
+      try {
+        const pinInfo = await checkPincodeServiceability(pincode);
+        if (!pinInfo.serviceable || !pinInfo.cod) {
+          for (const entry of decremented) {
+            try {
+              // eslint-disable-next-line no-await-in-loop
+              await restoreStock(entry.productId, entry.variantId, entry.quantity);
+            } catch (restoreError) {
+              console.error("Stock restore failed after COD pin check:", restoreError);
+            }
+          }
+          if (couponCode) {
+            try {
+              await require("../models/StoreCoupon").findOneAndUpdate(
+                { code: couponCode },
+                { $inc: { usedCount: -1 } },
+              );
+            } catch (_e) {
+              /* ignore */
+            }
+          }
+          return res.status(400).json({
+            success: false,
+            message: !pinInfo.serviceable
+              ? pinInfo.remarks ||
+                "Delivery is not available for this pincode. Please try another address or pay online."
+              : "Cash on Delivery is not available for this pincode. Please pay online or use wallet.",
+            code: !pinInfo.serviceable ? "PIN_NOT_SERVICEABLE" : "PIN_COD_UNAVAILABLE",
+            data: { pincode, prepaid: pinInfo.prepaid, cod: pinInfo.cod },
+          });
+        }
+      } catch (err) {
+        console.warn("[orders] Delhivery COD pin check skipped:", err.message || err);
+      }
+    }
+
     // Wallet: check balance before reserving stock side-effects finalize
     if (paymentMethod === "wallet") {
       const { isEnabled, fetchWalletBalance } = require("../lib/masterAuthRemote");
@@ -1191,10 +1258,11 @@ router.get("/orders/:orderNumber", async (req, res) => {
       return res.status(404).json({ success: false, message: "Order not found" });
     }
 
-    if (normalizePhone(order.customer.phone) !== phone) {
+    if (normalizePhone(order.customer.phone).slice(-10) !== phone.slice(-10)) {
       return res.status(403).json({ success: false, message: "Phone does not match this order" });
     }
 
+    const shipping = order.shipping || {};
     res.json({
       success: true,
       data: {
@@ -1208,6 +1276,13 @@ router.get("/orders/:orderNumber", async (req, res) => {
         pricing: order.pricing,
         items: order.items,
         shippingAddress: order.shippingAddress,
+        shipping: {
+          carrier: shipping.carrier || "",
+          waybill: shipping.waybill || "",
+          trackingUrl: shipping.trackingUrl || "",
+          carrierStatus: shipping.carrierStatus || "",
+          expectedDelivery: shipping.expectedDelivery || null,
+        },
         customer: {
           name: order.customer.name,
           phone: order.customer.phone,
@@ -1215,6 +1290,13 @@ router.get("/orders/:orderNumber", async (req, res) => {
         },
         createdAt: order.createdAt,
         updatedAt: order.updatedAt,
+        deliveredAt: order.deliveredAt || null,
+        cancelledAt: order.cancelledAt || null,
+        cancelledBy: order.cancelledBy || "",
+        cancellationReason: order.cancellationReason || "",
+        refundStatus: order.refundStatus || "",
+        refundedAmountInr: Number(order.refundedAmountInr || 0),
+        canCancel: order.status !== "delivered" && order.status !== "cancelled",
       },
     });
   } catch (error) {
@@ -1331,6 +1413,50 @@ router.patch("/admin/orders/:id/status", requireAdminAuth, async (req, res) => {
 
     const previous = order.status;
 
+    // When cancelling an order that already has a Delhivery AWB, cancel with carrier too
+    if (status === "cancelled" && previous !== "cancelled" && order.shipping?.waybill) {
+      try {
+        const result = await cancelShipmentForOrder(order, {
+          cancelLocal: true,
+          restoreStockFn: restoreStock,
+        });
+        if (req.body?.adminNote !== undefined) {
+          result.order.adminNote = String(req.body.adminNote || "");
+        }
+        if (!result.order.cancelledAt) {
+          result.order.cancelledAt = new Date().toISOString();
+        }
+        if (!result.order.cancelledBy) {
+          result.order.cancelledBy = "admin";
+        }
+        if (req.body?.cancellationReason !== undefined) {
+          result.order.cancellationReason = String(req.body.cancellationReason || "").trim().slice(0, 200);
+        }
+        await result.order.save();
+        if (req.body?.paymentStatus) {
+          const allowedPay = [
+            "pending",
+            "paid",
+            "failed",
+            "expired",
+            "partial_refunded",
+            "refunded",
+          ];
+          if (allowedPay.includes(String(req.body.paymentStatus))) {
+            result.order.paymentStatus = req.body.paymentStatus;
+            await result.order.save();
+          }
+        }
+        return res.json({
+          success: true,
+          data: result.order,
+          message: result.message || `Order ${previous} → cancelled`,
+        });
+      } catch (err) {
+        console.warn("Delhivery cancel during status update:", err.message || err);
+      }
+    }
+
     if (status === "cancelled" && previous !== "cancelled" && order.stockDecremented) {
       for (const item of order.items) {
         // eslint-disable-next-line no-await-in-loop
@@ -1342,6 +1468,13 @@ router.patch("/admin/orders/:id/status", requireAdminAuth, async (req, res) => {
     order.status = status;
     if (status === "delivered" && previous !== "delivered" && !order.deliveredAt) {
       order.deliveredAt = new Date().toISOString();
+    }
+    if (status === "cancelled" && previous !== "cancelled") {
+      if (!order.cancelledAt) order.cancelledAt = new Date().toISOString();
+      if (!order.cancelledBy) order.cancelledBy = "admin";
+      if (req.body?.cancellationReason !== undefined) {
+        order.cancellationReason = String(req.body.cancellationReason || "").trim().slice(0, 200);
+      }
     }
     if (req.body?.adminNote !== undefined) {
       order.adminNote = String(req.body.adminNote || "");
@@ -1365,6 +1498,160 @@ router.patch("/admin/orders/:id/status", requireAdminAuth, async (req, res) => {
   } catch (error) {
     console.error("Update store order status error:", error);
     res.status(500).json({ success: false, message: "Failed to update order status" });
+  }
+});
+
+/**
+ * POST /api/store/admin/orders/:id/delhivery/create
+ * Manifest shipment with Delhivery and store AWB.
+ */
+router.post("/admin/orders/:id/delhivery/create", requireAdminAuth, async (req, res) => {
+  try {
+    const result = await createShipmentForOrder(req.params.id, {
+      weightGm: req.body?.weightGm,
+      force: Boolean(req.body?.force),
+      asPrepaid: Boolean(req.body?.asPrepaid),
+    });
+    if (!result.ok && result.action === "missing") {
+      return res.status(404).json({ success: false, message: result.message });
+    }
+    if (!result.ok) {
+      return res.status(400).json({ success: false, message: result.message, data: result.order });
+    }
+    res.json({
+      success: true,
+      message: result.message,
+      data: result.order,
+      action: result.action,
+      waybill: result.waybill,
+      warning: result.warning || "",
+    });
+  } catch (error) {
+    console.error("Delhivery create error:", error);
+    const status = error.code === "DELHIVERY_ACCOUNT_COD_DISABLED" ? 400 : 500;
+    res.status(status).json({
+      success: false,
+      message: error.message || "Failed to create Delhivery shipment",
+      code: error.code || "",
+      allowShipAsPrepaid: error.code === "DELHIVERY_ACCOUNT_COD_DISABLED",
+    });
+  }
+});
+
+/**
+ * POST /api/store/admin/orders/:id/delhivery/sync
+ * Pull tracking status from Delhivery into this order.
+ */
+router.post("/admin/orders/:id/delhivery/sync", requireAdminAuth, async (req, res) => {
+  try {
+    const result = await syncShipmentForOrder(req.params.id, { applyStatus: true });
+    if (!result.ok && result.action === "missing") {
+      return res.status(404).json({ success: false, message: result.message });
+    }
+    if (!result.ok) {
+      return res.status(400).json({ success: false, message: result.message, data: result.order });
+    }
+    res.json({
+      success: true,
+      message: result.message,
+      data: result.order,
+      action: result.action,
+      tracked: result.tracked
+        ? {
+            status: result.tracked.status,
+            statusType: result.tracked.statusType,
+            location: result.tracked.location,
+            expectedDelivery: result.tracked.expectedDelivery,
+          }
+        : null,
+    });
+  } catch (error) {
+    console.error("Delhivery sync error:", error);
+    res.status(500).json({
+      success: false,
+      message: error.message || "Failed to sync Delhivery tracking",
+    });
+  }
+});
+
+/**
+ * POST /api/store/admin/orders/:id/delhivery/cancel
+ * Cancel shipment with Delhivery + mark order cancelled.
+ */
+router.post("/admin/orders/:id/delhivery/cancel", requireAdminAuth, async (req, res) => {
+  try {
+    const result = await cancelShipmentForOrder(req.params.id, {
+      cancelLocal: true,
+      restoreStockFn: restoreStock,
+    });
+    if (!result.ok && result.action === "missing") {
+      return res.status(404).json({ success: false, message: result.message });
+    }
+    if (!result.ok) {
+      return res.status(400).json({ success: false, message: result.message, data: result.order });
+    }
+    res.json({
+      success: true,
+      message: result.message,
+      data: result.order,
+      action: result.action,
+    });
+  } catch (error) {
+    console.error("Delhivery cancel error:", error);
+    res.status(500).json({
+      success: false,
+      message: error.message || "Failed to cancel Delhivery shipment",
+    });
+  }
+});
+
+/**
+ * POST /api/store/admin/delhivery/reconcile
+ * Batch sync open Delhivery shipments.
+ */
+router.post("/admin/delhivery/reconcile", requireAdminAuth, async (_req, res) => {
+  try {
+    const summary = await reconcileOpenDelhiveryShipments({ limit: 50 });
+    res.json({ success: true, data: summary, message: "Delhivery sync complete" });
+  } catch (error) {
+    console.error("Delhivery reconcile error:", error);
+    res.status(500).json({ success: false, message: "Delhivery reconcile failed" });
+  }
+});
+
+/**
+ * GET /api/store/admin/delhivery/config
+ * Safe config status for admin UI (no token leaked).
+ */
+router.get("/admin/delhivery/config", requireAdminAuth, async (_req, res) => {
+  try {
+    const cfg = getDelhiveryConfig();
+    let caps = { cod: false, prepaid: true, source: "unknown", clientName: "" };
+    if (cfg.configured) {
+      try {
+        caps = await getAccountCapabilities();
+      } catch (_e) {
+        /* ignore */
+      }
+    }
+    res.json({
+      success: true,
+      data: {
+        configured: cfg.configured,
+        env: cfg.env,
+        baseUrl: cfg.baseUrl,
+        pickupNameSet: Boolean(cfg.pickupName),
+        originPinSet: Boolean(cfg.originPin),
+        originPin: cfg.originPin || "",
+        pickupName: cfg.pickupName || "",
+        accountCodEnabled: Boolean(caps.cod),
+        accountPrepaidEnabled: caps.prepaid !== false,
+        accountClientName: caps.clientName || "",
+        shipCodAsPrepaid: Boolean(cfg.shipCodAsPrepaid),
+      },
+    });
+  } catch (error) {
+    res.status(500).json({ success: false, message: "Failed to load Delhivery config" });
   }
 });
 

@@ -511,6 +511,157 @@ router.get("/auth/orders", requireStoreAuth, async (req, res) => {
   }
 });
 
+/**
+ * GET /api/store/auth/orders/:orderNumber/track
+ * Logged-in tracking by order number — no phone required (ownership via account).
+ */
+router.get("/auth/orders/:orderNumber/track", requireStoreAuth, async (req, res) => {
+  try {
+    const orderNumber = String(req.params.orderNumber || "").trim().toUpperCase();
+    if (!orderNumber) {
+      return res.status(400).json({ success: false, message: "Order number is required" });
+    }
+
+    const ownership = customerOrderFilter(req.storeCustomer);
+    const order = await StoreOrder.findOne({
+      orderNumber,
+      ...ownership,
+    });
+
+    if (!order) {
+      return res.status(404).json({
+        success: false,
+        message: "Order not found on this account",
+      });
+    }
+
+    res.json({ success: true, data: toPublicTrackPayload(order) });
+  } catch (error) {
+    console.error("auth track order error:", error);
+    res.status(500).json({ success: false, message: "Failed to load order" });
+  }
+});
+
+/**
+ * POST /api/store/auth/orders/:orderNumber/cancel
+ * Logged-in customer cancels an order anytime before delivery.
+ */
+router.post("/auth/orders/:orderNumber/cancel", requireStoreAuth, async (req, res) => {
+  try {
+    const rawKey = String(req.params.orderNumber || "").trim();
+    const orderNumber = rawKey.toUpperCase();
+    if (!rawKey) {
+      return res.status(400).json({ success: false, message: "Order number is required" });
+    }
+
+    const ownership = customerOrderFilter(req.storeCustomer);
+    let order = await StoreOrder.findOne({ orderNumber, ...ownership });
+    if (!order && Types.ObjectId.isValid(rawKey)) {
+      order = await StoreOrder.findOne({ _id: rawKey, ...ownership });
+    }
+    if (!order) {
+      return res.status(404).json({
+        success: false,
+        message: "Order not found on this account",
+      });
+    }
+
+    const { cancelStoreOrder } = require("../lib/cancelStoreOrder");
+    const result = await cancelStoreOrder(order, {
+      reason: req.body?.reason,
+      notes: req.body?.notes,
+      cancelledBy: "customer",
+    });
+
+    if (!result.ok) {
+      return res.status(result.httpStatus || 400).json({
+        success: false,
+        message: result.message,
+      });
+    }
+
+    return res.json({
+      success: true,
+      message: result.message,
+      data: toPublicTrackPayload(result.order),
+      order: result.order,
+      refund: result.refundInfo,
+    });
+  } catch (error) {
+    console.error("auth cancel order error:", error);
+    res.status(500).json({ success: false, message: "Failed to cancel order" });
+  }
+});
+
+/**
+ * POST /api/store/orders/:orderNumber/cancel
+ * Guest (orderNumber + checkout phone) or logged-in customer cancels anytime before delivery.
+ */
+router.post("/orders/:orderNumber/cancel", optionalStoreAuth, async (req, res) => {
+  try {
+    if (!rateLimitPayment(req, res, { key: "order-cancel", max: 30, windowMs: 60 * 1000 })) {
+      return;
+    }
+
+    const orderNumber = String(req.params.orderNumber || "").trim().toUpperCase();
+    if (!orderNumber) {
+      return res.status(400).json({ success: false, message: "Order number is required" });
+    }
+
+    let order = null;
+    if (req.storeCustomer) {
+      const ownership = customerOrderFilter(req.storeCustomer);
+      order = await StoreOrder.findOne({ orderNumber, ...ownership });
+    }
+
+    if (!order) {
+      const rawPhone = String(req.body?.phone || "").replace(/\D/g, "");
+      if (rawPhone.length < 10) {
+        return res.status(400).json({
+          success: false,
+          message: "Order number and 10-digit checkout phone are required",
+        });
+      }
+      const found = await StoreOrder.findOne({ orderNumber, isDeleted: { $ne: true } });
+      if (!found) {
+        return res.status(404).json({ success: false, message: "Order not found" });
+      }
+      const orderPhone = String(found.customer?.phone || "").replace(/\D/g, "");
+      if (orderPhone.slice(-10) !== rawPhone.slice(-10)) {
+        return res.status(403).json({
+          success: false,
+          message: "Phone does not match this order",
+        });
+      }
+      order = found;
+    }
+
+    const { cancelStoreOrder } = require("../lib/cancelStoreOrder");
+    const result = await cancelStoreOrder(order, {
+      reason: req.body?.reason,
+      notes: req.body?.notes,
+      cancelledBy: "customer",
+    });
+
+    if (!result.ok) {
+      return res.status(result.httpStatus || 400).json({
+        success: false,
+        message: result.message,
+      });
+    }
+
+    return res.json({
+      success: true,
+      message: result.message,
+      data: toPublicTrackPayload(result.order),
+      refund: result.refundInfo,
+    });
+  } catch (error) {
+    console.error("public cancel order error:", error);
+    res.status(500).json({ success: false, message: "Failed to cancel order" });
+  }
+});
+
 /* ------------------------ Returns & replacements ------------------------ */
 
 const RETURN_TYPES = ["return", "replace"];
@@ -519,26 +670,94 @@ const RETURN_STATUSES = ["pending", "reviewing", "approved", "rejected", "comple
 /** Days after delivery during which customers can submit return/replace requests in-app. */
 const RETURN_WINDOW_DAYS = 7;
 
+function toPublicTrackPayload(order) {
+  const shipping = order.shipping || {};
+  return {
+    orderNumber: order.orderNumber,
+    status: order.status,
+    paymentMethod: order.paymentMethod,
+    paymentStatus: order.paymentStatus,
+    easebuzzTxnId: order.easebuzzTxnId || "",
+    easebuzzPaymentId: order.easebuzzPaymentId || "",
+    easebuzzStatus: order.easebuzzStatus || "",
+    pricing: order.pricing,
+    items: order.items,
+    shippingAddress: order.shippingAddress,
+    shipping: {
+      carrier: shipping.carrier || "",
+      waybill: shipping.waybill || "",
+      trackingUrl: shipping.trackingUrl || "",
+      carrierStatus: shipping.carrierStatus || "",
+      expectedDelivery: shipping.expectedDelivery || null,
+    },
+    customer: {
+      name: order.customer?.name,
+      phone: order.customer?.phone,
+      email: order.customer?.email,
+    },
+    createdAt: order.createdAt,
+    updatedAt: order.updatedAt,
+    deliveredAt: order.deliveredAt || null,
+    cancelledAt: order.cancelledAt || null,
+    cancelledBy: order.cancelledBy || "",
+    cancellationReason: order.cancellationReason || "",
+    refundStatus: order.refundStatus || "",
+    refundedAmountInr: Number(order.refundedAmountInr || 0),
+    canCancel: order.status !== "delivered" && order.status !== "cancelled",
+  };
+}
+
+/**
+ * Orders visible on a logged-in account.
+ *
+ * 1) Always: orders linked to this customerId (placed while logged in).
+ * 2) Also: guest / unlinked orders whose checkout phone/email matches —
+ *    so a guest order can appear after the same person logs in.
+ *
+ * Never match phone/email on orders that already belong to a *different*
+ * customerId (checkout form can use any name/number; that must not leak
+ * into other accounts' "My orders").
+ */
 function customerOrderFilter(customer) {
-  const email = String(customer?.email || "").trim().toLowerCase();
+  const email = String(customer?.email || "")
+    .trim()
+    .toLowerCase();
   const phoneDigits = String(customer?.phone || "").replace(/\D/g, "");
   const last10 = phoneDigits.length >= 10 ? phoneDigits.slice(-10) : "";
+  const id = customer?._id != null ? String(customer._id) : "";
   const or = [];
 
-  // Prefer stable account id (covers wallet orders even if phone/email format differs)
-  if (customer?._id) {
-    or.push({ customerId: String(customer._id) });
-    or.push({ customerId: customer._id });
+  if (id) {
+    or.push({ customerId: id });
   }
+
+  const contactOr = [];
   if (email && !email.includes("@users.abhimantrit.local")) {
-    or.push({ "customer.email": email });
+    contactOr.push({ "customer.email": email });
   }
   if (last10) {
-    // Orders store 10-digit phone; account may be +91XXXXXXXXXX
-    or.push({ "customer.phone": last10 });
-    or.push({ "customer.phone": new RegExp(`${last10}$`) });
-    or.push({ "customer.phone": `+91${last10}` });
-    or.push({ "customer.phone": `91${last10}` });
+    // Orders may store 10-digit, +91…, 91…, or leading-0 formats
+    contactOr.push({ "customer.phone": last10 });
+    contactOr.push({ "customer.phone": new RegExp(`${last10}$`) });
+    contactOr.push({ "customer.phone": `+91${last10}` });
+    contactOr.push({ "customer.phone": `91${last10}` });
+    contactOr.push({ "customer.phone": `0${last10}` });
+  }
+
+  if (contactOr.length) {
+    or.push({
+      $and: [
+        {
+          $or: [
+            { isGuest: true },
+            { customerId: { $exists: false } },
+            { customerId: null },
+            { customerId: "" },
+          ],
+        },
+        { $or: contactOr },
+      ],
+    });
   }
 
   return {

@@ -172,6 +172,13 @@ const server = app.listen(Number(PORT), () => {
   } catch (err) {
     console.warn("Easebuzz reconcile scheduler not started:", err.message);
   }
+
+  try {
+    const { startDelhiverySyncScheduler } = require("./lib/delhiverySync");
+    startDelhiverySyncScheduler();
+  } catch (err) {
+    console.warn("Delhivery sync scheduler not started:", err.message);
+  }
 });
 
 // Video upload + ffmpeg compress can take several minutes

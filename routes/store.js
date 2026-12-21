@@ -1893,4 +1893,29 @@ router.get("/admin/leads", requireAdminAuth, async (req, res) => {
   }
 });
 
+const feedsRouter = require("./feeds");
+router.use("/feeds", feedsRouter);
+
+/**
+ * POST /api/store/meta/events
+ * Browser Pixel companion — forwards the same event_id to Meta CAPI when a token is configured.
+ */
+router.post("/meta/events", async (req, res) => {
+  const { rateLimitPayment } = require("../lib/paymentSecurity");
+  if (!rateLimitPayment(req, res, { key: "meta-capi", max: 80, windowMs: 60 * 1000 })) {
+    return;
+  }
+  try {
+    const { sendMetaCapiEvent } = require("../lib/metaCapi");
+    const result = await sendMetaCapiEvent(req, req.body || {});
+    res.json({ success: true, ...result });
+  } catch (error) {
+    const status = Number(error.status) || 500;
+    res.status(status).json({
+      success: false,
+      message: error.message || "Failed to send Meta event",
+    });
+  }
+});
+
 module.exports = router;

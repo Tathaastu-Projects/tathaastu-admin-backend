@@ -25,7 +25,11 @@ uploads/                # Primary media served at /uploads/*
 | `/api/auth` | Admin login (mock token today) |
 | `/api/products` | Admin CRUD (+ `/public` for store fallback) |
 | `/api/queries`, `/api/remedies`, `/api/users`, `/api/courses`, `/api/orders`, `/api/events`, `/api/notifications`, `/api/analytics` | Admin |
-| `/api/store` | Store public + nested `/admin/*` (orders, CMS, coupons…) |
+| `/api/store` | Store public + nested `/admin/*` (orders, CMS, coupons, blogs…) |
+| `/api/store/blogs` | Public journal list + article by slug |
+| `/api/store/admin/blogs*` | Admin article CRUD + `/media` uploads |
+| `/api/store/feeds/*.csv` | Meta/Google catalog CSV (also mounted at `/feeds/*.csv`) |
+| `POST /api/store/meta/events` | Meta CAPI relay (needs `META_CAPI_ACCESS_TOKEN`) |
 | `/api/health` | Health |
 | `/uploads` | Static uploads (images/videos) |
 

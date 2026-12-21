@@ -13,6 +13,13 @@ const StoreOrder = require("../models/StoreOrder");
 const StoreReturnRequest = require("../models/StoreReturnRequest");
 const Product = require("../models/Product");
 const { StoreBanner, StoreBlogPost, StorePage } = require("../models/StoreCms");
+const {
+  sanitizeBlogHtml,
+  excerptFromContent,
+  normalizeTags,
+  publicBlogCard,
+  publicBlogPost,
+} = require("../lib/blogHtml");
 const { findValidCoupon, computeCouponDiscount } = require("../lib/storeCoupons");
 const { signCustomerToken, optionalStoreAuth, requireStoreAuth } = require("../middleware/storeAuth");
 const { requireAdminAuth } = require("../middleware/adminAuth");
@@ -2366,7 +2373,7 @@ router.get("/content/home", async (req, res) => {
       if (needBelow) {
         tasks.push(
           StoreBlogPost.find({ status: "published" })
-            .select("title slug coverImage coverVideo excerpt publishedAt status")
+            .select("title slug coverImage videoUrl playbackUrl excerpt content tags author publishedAt status")
             .sort({ publishedAt: -1 })
             .limit(6)
             .lean(),
@@ -2498,7 +2505,7 @@ router.get("/content/home", async (req, res) => {
             label: sign,
             href: `/shop?zodiac=${encodeURIComponent(sign)}`,
           })),
-          latestBlogs: posts || [],
+          latestBlogs: (posts || []).map(publicBlogCard),
           faqs: faqs || [],
         });
       }
@@ -2541,7 +2548,7 @@ router.get("/blogs", async (req, res) => {
     ]);
     res.json({
       success: true,
-      data: items,
+      data: (items || []).map(publicBlogCard),
       pagination: { total, page, limit, pages: Math.ceil(total / limit) || 1 },
     });
   } catch (error) {
@@ -2553,7 +2560,7 @@ router.get("/blogs/:slug", async (req, res) => {
   try {
     const post = await StoreBlogPost.findOne({ slug: req.params.slug, status: "published" });
     if (!post) return res.status(404).json({ success: false, message: "Post not found" });
-    res.json({ success: true, data: post });
+    res.json({ success: true, data: publicBlogPost(post) });
   } catch (error) {
     res.status(500).json({ success: false, message: "Failed to load post" });
   }
@@ -5170,12 +5177,11 @@ router.delete("/admin/category-banners/:id", async (req, res) => {
 
 router.get("/admin/home-blogs", async (_req, res) => {
   try {
-    const posts = await StoreBlogPost.find({ status: "published" })
-      .sort({ publishedAt: -1 })
-      .limit(6)
-      .select("title slug coverImage videoUrl playbackUrl tags publishedAt")
+    const posts = await StoreBlogPost.find({})
+      .sort({ publishedAt: -1, createdAt: -1 })
+      .limit(50)
       .lean();
-    res.json({ success: true, data: posts });
+    res.json({ success: true, data: (posts || []).map(publicBlogCard) });
   } catch (error) {
     console.error("Load home blogs error:", error);
     res.status(500).json({ success: false, message: "Failed to load blog cards" });
@@ -5296,16 +5302,83 @@ router.delete("/admin/home-blogs/:id", async (req, res) => {
   }
 });
 
+function blogWriteFields(body, existing = {}) {
+  const title = String(body?.title ?? existing.title ?? "").trim();
+  const content = sanitizeBlogHtml(body?.content ?? existing.content ?? "");
+  const excerpt =
+    String(body?.excerpt ?? existing.excerpt ?? "").trim() || excerptFromContent(content);
+  const statusRaw = String(body?.status ?? existing.status ?? "published").trim().toLowerCase();
+  const status = statusRaw === "draft" ? "draft" : "published";
+  const publishedAt = body?.publishedAt || existing.publishedAt || new Date().toISOString();
+  return {
+    title,
+    slug: slugify(body?.slug || existing.slug || title),
+    excerpt,
+    content,
+    author: String(body?.author ?? existing.author ?? "").trim(),
+    tags: normalizeTags(body?.tags ?? existing.tags ?? ["Journal"]),
+    status,
+    publishedAt,
+    seo: {
+      metaTitle: String(body?.seo?.metaTitle ?? existing.seo?.metaTitle ?? "").trim(),
+      metaDescription: String(body?.seo?.metaDescription ?? existing.seo?.metaDescription ?? "").trim(),
+    },
+  };
+}
+
+router.get("/admin/blogs", async (_req, res) => {
+  try {
+    const posts = await StoreBlogPost.find({}).sort({ publishedAt: -1, createdAt: -1 }).lean();
+    res.json({ success: true, data: (posts || []).map(publicBlogPost) });
+  } catch (error) {
+    res.status(500).json({ success: false, message: "Failed to load blogs" });
+  }
+});
+
+router.get("/admin/blogs/:id", async (req, res) => {
+  try {
+    const post = await StoreBlogPost.findById(req.params.id);
+    if (!post) return res.status(404).json({ success: false, message: "Blog not found" });
+    res.json({ success: true, data: publicBlogPost(post) });
+  } catch (error) {
+    res.status(500).json({ success: false, message: "Failed to load blog" });
+  }
+});
+
+router.post("/admin/blogs/media", (req, res) => {
+  uploadBlogMedia.single("file")(req, res, async (uploadError) => {
+    if (uploadError) {
+      return res.status(400).json({ success: false, message: uploadError.message || "Upload failed" });
+    }
+    try {
+      if (!req.file) return res.status(400).json({ success: false, message: "Choose an image or video" });
+      const url = `/uploads/blogs/${req.file.filename}`;
+      bustStoreCache();
+      res.status(201).json({
+        success: true,
+        data: {
+          url,
+          kind: String(req.file.mimetype || "").startsWith("video/") ? "video" : "image",
+        },
+      });
+    } catch (error) {
+      res.status(500).json({ success: false, message: error.message || "Failed to upload media" });
+    }
+  });
+});
+
 router.post("/admin/blogs", async (req, res) => {
   try {
-    const title = String(req.body?.title || "").trim();
-    if (!title) return res.status(400).json({ success: false, message: "Title required" });
+    const fields = blogWriteFields(req.body || {});
+    if (!fields.title) return res.status(400).json({ success: false, message: "Title required" });
     const post = await StoreBlogPost.create({
-      ...req.body,
-      title,
-      slug: slugify(req.body?.slug || title),
+      ...fields,
+      coverImage: String(req.body?.coverImage || "").trim(),
+      videoUrl: String(req.body?.videoUrl || "").trim(),
+      playbackUrl: String(req.body?.playbackUrl || "").trim(),
     });
-    res.status(201).json({ success: true, data: post });
+    bustStoreCache();
+    res.status(201).json({ success: true, data: publicBlogPost(post) });
   } catch (error) {
     res.status(500).json({ success: false, message: "Failed to create blog" });
   }
@@ -5313,11 +5386,17 @@ router.post("/admin/blogs", async (req, res) => {
 
 router.put("/admin/blogs/:id", async (req, res) => {
   try {
-    const update = { ...req.body };
-    if (update.slug) update.slug = slugify(update.slug);
-    const post = await StoreBlogPost.findByIdAndUpdate(req.params.id, update, { new: true });
-    if (!post) return res.status(404).json({ success: false, message: "Not found" });
-    res.json({ success: true, data: post });
+    const existing = await StoreBlogPost.findById(req.params.id);
+    if (!existing) return res.status(404).json({ success: false, message: "Not found" });
+    const fields = blogWriteFields(req.body || {}, existing);
+    if (!fields.title) return res.status(400).json({ success: false, message: "Title required" });
+    const media = {};
+    if (req.body?.coverImage != null) media.coverImage = String(req.body.coverImage || "").trim();
+    if (req.body?.videoUrl != null) media.videoUrl = String(req.body.videoUrl || "").trim();
+    if (req.body?.playbackUrl != null) media.playbackUrl = String(req.body.playbackUrl || "").trim();
+    const post = await StoreBlogPost.findByIdAndUpdate(req.params.id, { ...fields, ...media }, { new: true });
+    bustStoreCache();
+    res.json({ success: true, data: publicBlogPost(post) });
   } catch (error) {
     res.status(500).json({ success: false, message: "Failed to update blog" });
   }

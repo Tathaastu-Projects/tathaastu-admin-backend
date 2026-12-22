@@ -2372,11 +2372,13 @@ router.get("/content/home", async (req, res) => {
 
       if (needBelow) {
         tasks.push(
-          StoreBlogPost.find({ status: "published" })
-            .select("title slug coverImage videoUrl playbackUrl excerpt content tags author publishedAt status")
-            .sort({ publishedAt: -1 })
-            .limit(6)
-            .lean(),
+          ensureUniqueBlogSlugs().then(() =>
+            StoreBlogPost.find({ status: "published" })
+              .select("title slug coverImage videoUrl playbackUrl excerpt content tags author publishedAt status")
+              .sort({ publishedAt: -1 })
+              .limit(6)
+              .lean(),
+          ),
           readHomeFaqs(),
           readCategoryTiles(),
           readFeaturedFinds(),
@@ -2535,6 +2537,7 @@ router.get("/banners", async (req, res) => {
 
 router.get("/blogs", async (req, res) => {
   try {
+    await ensureUniqueBlogSlugs();
     const page = Math.max(Number(req.query.page) || 1, 1);
     const limit = Math.min(Math.max(Number(req.query.limit) || 12, 1), 50);
     const filter = { status: "published" };
@@ -2558,7 +2561,12 @@ router.get("/blogs", async (req, res) => {
 
 router.get("/blogs/:slug", async (req, res) => {
   try {
-    const post = await StoreBlogPost.findOne({ slug: req.params.slug, status: "published" });
+    await ensureUniqueBlogSlugs();
+    const param = String(req.params.slug || "").trim();
+    let post = await StoreBlogPost.findOne({ slug: param, status: "published" });
+    if (!post && /^[a-f0-9]{24}$/i.test(param)) {
+      post = await StoreBlogPost.findOne({ _id: param, status: "published" });
+    }
     if (!post) return res.status(404).json({ success: false, message: "Post not found" });
     res.json({ success: true, data: publicBlogPost(post) });
   } catch (error) {
@@ -5177,6 +5185,7 @@ router.delete("/admin/category-banners/:id", async (req, res) => {
 
 router.get("/admin/home-blogs", async (_req, res) => {
   try {
+    await ensureUniqueBlogSlugs();
     const posts = await StoreBlogPost.find({})
       .sort({ publishedAt: -1, createdAt: -1 })
       .limit(50)
@@ -5266,6 +5275,7 @@ router.delete("/admin/home-blogs/:id/image", async (req, res) => {
     if (post.coverImage) removeBannerFile(post.coverImage);
     post.coverImage = "";
     await post.save();
+    bustStoreCache();
     res.json({ success: true, data: post, message: "Blog cover image removed" });
   } catch (error) {
     console.error("Delete blog cover image error:", error);
@@ -5278,9 +5288,11 @@ router.delete("/admin/home-blogs/:id/video", async (req, res) => {
     const post = await StoreBlogPost.findById(req.params.id);
     if (!post) return res.status(404).json({ success: false, message: "Blog not found" });
     if (post.playbackUrl) removeTestimonialVideo(post.playbackUrl);
+    if (post.videoUrl && post.videoUrl !== post.playbackUrl) removeBannerFile(post.videoUrl);
     post.videoUrl = "";
     post.playbackUrl = "";
     await post.save();
+    bustStoreCache();
     res.json({ success: true, data: post, message: "Blog video removed" });
   } catch (error) {
     console.error("Delete blog video error:", error);
@@ -5295,6 +5307,7 @@ router.delete("/admin/home-blogs/:id", async (req, res) => {
     if (post.coverImage) removeBannerFile(post.coverImage);
     if (post.playbackUrl) removeTestimonialVideo(post.playbackUrl);
     await StoreBlogPost.findByIdAndDelete(req.params.id);
+    bustStoreCache();
     res.json({ success: true, message: "Blog post deleted" });
   } catch (error) {
     console.error("Delete blog post error:", error);
@@ -5310,9 +5323,26 @@ function blogWriteFields(body, existing = {}) {
   const statusRaw = String(body?.status ?? existing.status ?? "published").trim().toLowerCase();
   const status = statusRaw === "draft" ? "draft" : "published";
   const publishedAt = body?.publishedAt || existing.publishedAt || new Date().toISOString();
+
+  const prevTitleSlug = slugify(existing.title);
+  const existingSlug = slugify(existing.slug);
+  const incomingSlug = slugify(body?.slug);
+  const titleSlug = slugify(title);
+  // If the admin changed the title while slug was still left at the old auto-generated slug, follow the new title.
+  const slugLooksAutoFromOldTitle =
+    Boolean(existing.title) &&
+    incomingSlug === existingSlug &&
+    existingSlug === prevTitleSlug &&
+    titleSlug &&
+    titleSlug !== prevTitleSlug;
+  const candidateSlug =
+    (!incomingSlug || slugLooksAutoFromOldTitle ? titleSlug : incomingSlug) ||
+    existingSlug ||
+    "post";
+
   return {
     title,
-    slug: slugify(body?.slug || existing.slug || title),
+    slug: candidateSlug,
     excerpt,
     content,
     author: String(body?.author ?? existing.author ?? "").trim(),
@@ -5326,9 +5356,83 @@ function blogWriteFields(body, existing = {}) {
   };
 }
 
-router.get("/admin/blogs", async (_req, res) => {
+async function uniqueBlogSlug(rawSlug, excludeId = null) {
+  const base = slugify(rawSlug) || "post";
+  const all = await StoreBlogPost.find({}).select("_id slug").lean();
+  const taken = new Set(
+    (all || [])
+      .filter((row) => !excludeId || String(row._id) !== String(excludeId))
+      .map((row) => String(row.slug || "").trim())
+      .filter(Boolean),
+  );
+  if (!taken.has(base)) return base;
+  let n = 2;
+  while (taken.has(`${base}-${n}`)) n += 1;
+  return `${base}-${n}`;
+}
+
+let blogSlugsEnsured = false;
+
+async function ensureUniqueBlogSlugs() {
+  if (blogSlugsEnsured) return;
+  const posts = await StoreBlogPost.find({}).sort({ createdAt: 1, publishedAt: 1 }).lean();
+  const seen = new Set();
+  let hasDuplicates = false;
+  for (const post of posts || []) {
+    const s = String(post.slug || "").trim();
+    if (!s || seen.has(s)) {
+      hasDuplicates = true;
+      break;
+    }
+    seen.add(s);
+  }
+  if (!hasDuplicates) {
+    blogSlugsEnsured = true;
+    return;
+  }
+
+  seen.clear();
+  let changed = false;
+  for (const post of posts || []) {
+    const titleSlug = slugify(post.title) || "post";
+    const currentSlug = slugify(post.slug);
+    let next = !currentSlug || seen.has(currentSlug) ? titleSlug : currentSlug;
+    if (seen.has(next)) {
+      let n = 2;
+      while (seen.has(`${next}-${n}`)) n += 1;
+      next = `${next}-${n}`;
+    }
+    seen.add(next);
+    if (next !== post.slug) {
+      await StoreBlogPost.findByIdAndUpdate(post._id, { slug: next });
+      changed = true;
+    }
+  }
+  blogSlugsEnsured = true;
+  if (changed) bustStoreCache();
+}
+
+router.get("/admin/blogs", async (req, res) => {
   try {
-    const posts = await StoreBlogPost.find({}).sort({ publishedAt: -1, createdAt: -1 }).lean();
+    await ensureUniqueBlogSlugs();
+    const summaryOnly = String(req.query.summary || "") === "1";
+    const includeFirst = String(req.query.includeFirst || "") === "1";
+    let query = StoreBlogPost.find({}).sort({ publishedAt: -1, createdAt: -1 });
+    if (summaryOnly && !includeFirst) {
+      query = query.select("-content");
+    }
+    const posts = await query.lean();
+    if (summaryOnly) {
+      const list = (posts || []).map((post) => {
+        const card = publicBlogCard(post);
+        if (!post.content) {
+          card.excerpt = String(post.excerpt || "").trim();
+        }
+        return card;
+      });
+      const firstPost = includeFirst && posts?.[0] ? publicBlogPost(posts[0]) : null;
+      return res.json({ success: true, data: list, firstPost });
+    }
     res.json({ success: true, data: (posts || []).map(publicBlogPost) });
   } catch (error) {
     res.status(500).json({ success: false, message: "Failed to load blogs" });
@@ -5371,6 +5475,7 @@ router.post("/admin/blogs", async (req, res) => {
   try {
     const fields = blogWriteFields(req.body || {});
     if (!fields.title) return res.status(400).json({ success: false, message: "Title required" });
+    fields.slug = await uniqueBlogSlug(fields.slug);
     const post = await StoreBlogPost.create({
       ...fields,
       coverImage: String(req.body?.coverImage || "").trim(),
@@ -5390,10 +5495,33 @@ router.put("/admin/blogs/:id", async (req, res) => {
     if (!existing) return res.status(404).json({ success: false, message: "Not found" });
     const fields = blogWriteFields(req.body || {}, existing);
     if (!fields.title) return res.status(400).json({ success: false, message: "Title required" });
+    fields.slug = await uniqueBlogSlug(fields.slug, req.params.id);
     const media = {};
-    if (req.body?.coverImage != null) media.coverImage = String(req.body.coverImage || "").trim();
-    if (req.body?.videoUrl != null) media.videoUrl = String(req.body.videoUrl || "").trim();
-    if (req.body?.playbackUrl != null) media.playbackUrl = String(req.body.playbackUrl || "").trim();
+    if (req.body?.coverImage != null) {
+      const nextCover = String(req.body.coverImage || "").trim();
+      if (existing.coverImage && existing.coverImage !== nextCover) {
+        removeBannerFile(existing.coverImage);
+      }
+      media.coverImage = nextCover;
+    }
+    if (req.body?.videoUrl != null) {
+      const nextVideo = String(req.body.videoUrl || "").trim();
+      if (
+        existing.videoUrl &&
+        existing.videoUrl !== nextVideo &&
+        existing.videoUrl !== existing.playbackUrl
+      ) {
+        removeBannerFile(existing.videoUrl);
+      }
+      media.videoUrl = nextVideo;
+    }
+    if (req.body?.playbackUrl != null) {
+      const nextPlayback = String(req.body.playbackUrl || "").trim();
+      if (existing.playbackUrl && existing.playbackUrl !== nextPlayback) {
+        removeTestimonialVideo(existing.playbackUrl);
+      }
+      media.playbackUrl = nextPlayback;
+    }
     const post = await StoreBlogPost.findByIdAndUpdate(req.params.id, { ...fields, ...media }, { new: true });
     bustStoreCache();
     res.json({ success: true, data: publicBlogPost(post) });
@@ -5409,6 +5537,7 @@ router.delete("/admin/blogs/:id", async (req, res) => {
     if (post.coverImage) removeBannerFile(post.coverImage);
     if (post.playbackUrl) removeTestimonialVideo(post.playbackUrl);
     await StoreBlogPost.findByIdAndDelete(req.params.id);
+    bustStoreCache();
     res.json({ success: true, message: "Blog post deleted" });
   } catch (error) {
     res.status(500).json({ success: false, message: "Failed to delete blog post" });

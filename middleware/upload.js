@@ -95,6 +95,17 @@ const uploadProductImages = multer({
   limits: { fileSize: 8 * 1024 * 1024, files: 12 },
 });
 
+const productVideoRoot = path.join(__dirname, "..", "uploads", "product-videos");
+fs.mkdirSync(productVideoRoot, { recursive: true });
+const productVideoStorage = diskStorage(productVideoRoot, "product-videos");
+
+function productVideoFileFilter(_req, file, cb) {
+  const name = String(file.originalname || "");
+  const video = file.mimetype?.startsWith("video/") || /\.(mp4|webm|mov)$/i.test(name);
+  if (!video) return cb(new Error("Only video uploads (MP4 / WebM / MOV) are allowed"));
+  cb(null, true);
+}
+
 const bannerRoot = path.join(__dirname, "..", "uploads", "banners");
 fs.mkdirSync(bannerRoot, { recursive: true });
 const bannerStorage = diskStorage(bannerRoot, "banners");
@@ -137,6 +148,14 @@ const uploadFeaturedMedia = multer({
   storage: featuredStorage,
   fileFilter: featuredFileFilter,
   limits: { fileSize: VIDEO_UPLOAD_MAX, files: 2 },
+});
+
+const PRODUCT_VIDEO_MAX = 25 * 1024 * 1024; // 25 MB
+
+const uploadProductVideos = multer({
+  storage: productVideoStorage,
+  fileFilter: productVideoFileFilter,
+  limits: { fileSize: PRODUCT_VIDEO_MAX, files: 6 },
 });
 
 const reelsRoot = path.join(__dirname, "..", "uploads", "reels");
@@ -191,6 +210,8 @@ const uploadHowImage = multer({
 
 module.exports = {
   uploadProductImages,
+  uploadProductVideos,
+  productVideoRoot,
   uploadBannerImage,
   uploadTestimonialImages,
   uploadFeaturedMedia,

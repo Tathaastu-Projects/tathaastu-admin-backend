@@ -6,7 +6,8 @@ const ProductAudit = require("../models/ProductAudit");
 const Remedy = require("../models/Remedy");
 const StoreReview = require("../models/StoreReview");
 const StoreWishlist = require("../models/StoreWishlist");
-const { uploadProductImages } = require("../middleware/upload");
+const { StorePage } = require("../models/StoreCms");
+const { uploadProductImages, uploadProductVideos } = require("../middleware/upload");
 const { queryCatalog, queryFacets } = require("../lib/storeCatalog");
 const {
   buildProductExcelTemplate,
@@ -123,6 +124,37 @@ function collectAPlusImageUrls(modules) {
   return urls;
 }
 
+/** Video file + poster URLs stored on product.videos (PDP "Watch and Shop"). */
+function collectVideoUrls(videos) {
+  const urls = [];
+  if (!Array.isArray(videos)) return urls;
+  for (const video of videos) {
+    const url = String(video?.url || "").trim();
+    const posterUrl = String(video?.posterUrl || "").trim();
+    if (url) urls.push(url);
+    if (posterUrl) urls.push(posterUrl);
+  }
+  return urls;
+}
+
+function normalizeProductVideos(raw) {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .map((item, index) => {
+      const url = String(item?.url || "").trim();
+      if (!url) return null;
+      return {
+        id: String(item?.id || `video-${Date.now()}-${index}`).trim(),
+        url,
+        posterUrl: String(item?.posterUrl || "").trim(),
+        title: String(item?.title || "").trim(),
+        isActive: item?.isActive !== false,
+      };
+    })
+    .filter(Boolean)
+    .slice(0, 10);
+}
+
 function normalizeAPlusModules(raw) {
   if (!Array.isArray(raw)) return [];
   const allowed = new Set(["banner", "imageText", "features", "benefitGrid"]);
@@ -181,6 +213,7 @@ async function purgeProductCompletely(product, { actor, actorEmail, note = "Prod
     images: [
       ...(product.images || []).map((img) => img?.url).filter(Boolean),
       ...collectAPlusImageUrls(product.aPlusModules),
+      ...collectVideoUrls(product.videos),
     ],
   };
 
@@ -340,6 +373,9 @@ function normalizeProductPayload(body = {}) {
       whyToWear: String(body.contentSections?.whyToWear || "").trim(),
       howToWear: String(body.contentSections?.howToWear || "").trim(),
       dharanVidhi: String(body.contentSections?.dharanVidhi || "").trim(),
+      whyToUse: String(body.contentSections?.whyToUse || "").trim(),
+      howToUse: String(body.contentSections?.howToUse || "").trim(),
+      sthapitVidhi: String(body.contentSections?.sthapitVidhi || "").trim(),
       bestDayToWear: String(body.contentSections?.bestDayToWear || "").trim(),
       productSpecification: String(body.contentSections?.productSpecification || "").trim(),
       careInstructions: String(body.contentSections?.careInstructions || "").trim(),
@@ -359,6 +395,7 @@ function normalizeProductPayload(body = {}) {
           .slice(0, 8),
     // Per-product Amazon-style A+ visual modules (admin Product form → A+ Content)
     aPlusModules: normalizeAPlusModules(body.aPlusModules),
+    videos: normalizeProductVideos(body.videos),
   };
 }
 
@@ -869,6 +906,7 @@ router.post("/bulk-delete", async (req, res) => {
       const urls = [
         ...(product.images || []).map((img) => img?.url).filter(Boolean),
         ...collectAPlusImageUrls(product.aPlusModules),
+        ...collectVideoUrls(product.videos),
       ];
       for (const url of [...new Set(urls)]) {
         try {
@@ -959,6 +997,99 @@ router.post("/upload-images", (req, res) => {
   });
 });
 
+/** Stage product videos — returns /uploads/product-videos/... URLs for the form */
+router.post("/upload-videos", (req, res) => {
+  uploadProductVideos.array("videos", 6)(req, res, async (uploadError) => {
+    if (uploadError) {
+      return res.status(400).json({
+        success: false,
+        message: uploadError.message || "Video upload failed",
+      });
+    }
+    try {
+      const files = req.files || [];
+      if (!files.length) {
+        return res.status(400).json({ success: false, message: "Select one or more videos" });
+      }
+      const videos = files.map((file) => ({
+        url: `/uploads/product-videos/${file.filename}`,
+      }));
+      res.json({
+        success: true,
+        data: videos,
+        message: `${videos.length} video${videos.length === 1 ? "" : "s"} uploaded`,
+      });
+    } catch (error) {
+      console.error("Product video stage upload error:", error);
+      res.status(500).json({ success: false, message: error.message || "Video upload failed" });
+    }
+  });
+});
+
+const COMMON_PDP_VIDEOS_SLUG = "__pdp_common_videos__";
+
+function parseCommonVideosContent(raw) {
+  try {
+    const parsed = JSON.parse(String(raw || "{}"));
+    return {
+      title: String(parsed?.title || "").trim(),
+      videos: normalizeProductVideos(parsed?.videos),
+    };
+  } catch (_e) {
+    return { title: "", videos: [] };
+  }
+}
+
+router.get("/common-videos", async (_req, res) => {
+  try {
+    const doc = await StorePage.findOne({ slug: COMMON_PDP_VIDEOS_SLUG }).select("content").lean();
+    res.json({ success: true, data: parseCommonVideosContent(doc?.content) });
+  } catch (error) {
+    res.status(500).json({ success: false, message: "Failed to load common PDP videos" });
+  }
+});
+
+router.put("/common-videos", async (req, res) => {
+  try {
+    const existingDoc = await StorePage.findOne({ slug: COMMON_PDP_VIDEOS_SLUG });
+    const before = parseCommonVideosContent(existingDoc?.content);
+    const next = {
+      title: String(req.body?.title || "").trim(),
+      videos: normalizeProductVideos(req.body?.videos),
+    };
+
+    const payload = JSON.stringify(next);
+    if (existingDoc) {
+      existingDoc.content = payload;
+      existingDoc.isActive = true;
+      await existingDoc.save();
+    } else {
+      await StorePage.create({
+        slug: COMMON_PDP_VIDEOS_SLUG,
+        title: "Common PDP Videos",
+        content: payload,
+        isActive: true,
+      });
+    }
+
+    // Remove orphaned video/poster files that were removed
+    const beforeUrls = collectVideoUrls(before.videos);
+    const afterUrls = new Set(collectVideoUrls(next.videos));
+    for (const url of [...new Set(beforeUrls)].filter((u) => !afterUrls.has(u))) {
+      try {
+        await deleteUploadByUrl(url);
+      } catch (fileErr) {
+        console.warn("Orphan common PDP video delete warning:", fileErr.message);
+      }
+    }
+
+    res.json({ success: true, data: next, message: "Common PDP videos saved" });
+  } catch (error) {
+    console.error("Save common PDP videos error:", error);
+    res.status(500).json({ success: false, message: error.message || "Failed to save common PDP videos" });
+  }
+});
+
 router.get("/:id", async (req, res) => {
   try {
     const product = await Product.findById(req.params.id);
@@ -998,10 +1129,12 @@ router.put("/:id", async (req, res) => {
     const beforeUrls = [
       ...(before.images || []).map((img) => String(img?.url || "").trim()).filter(Boolean),
       ...collectAPlusImageUrls(before.aPlusModules),
+      ...collectVideoUrls(before.videos),
     ];
     const afterUrls = new Set([
       ...(product.images || []).map((img) => String(img?.url || "").trim()).filter(Boolean),
       ...collectAPlusImageUrls(product.aPlusModules),
+      ...collectVideoUrls(product.videos),
     ]);
     const removedUrls = [...new Set(beforeUrls)].filter((url) => !afterUrls.has(url));
     for (const url of removedUrls) {
@@ -1026,6 +1159,7 @@ router.put("/:id", async (req, res) => {
       "tags",
       "contentSections",
       "aPlusModules",
+      "videos",
       "boughtTogetherProductIds",
       "isFeatured",
       "isBestSeller",

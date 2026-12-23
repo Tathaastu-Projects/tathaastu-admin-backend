@@ -607,6 +607,26 @@ const { findListedProductByPath } = require("../lib/findStoreProduct");
  * GET /api/store/products/:slug
  * :slug may be the URL slug or the catalog SKU
  */
+router.get("/pdp-common-videos", async (_req, res) => {
+  try {
+    const doc = await StorePage.findOne({ slug: "__pdp_common_videos__" }).select("content").lean();
+    let title = "";
+    let videos = [];
+    try {
+      const parsed = JSON.parse(String(doc?.content || "{}"));
+      title = String(parsed?.title || "").trim();
+      videos = Array.isArray(parsed?.videos)
+        ? parsed.videos.filter((v) => v?.url && v.isActive !== false)
+        : [];
+    } catch (_e) {
+      /* ignore */
+    }
+    res.json({ success: true, data: { title, videos } });
+  } catch (error) {
+    res.status(500).json({ success: false, message: "Failed to load common PDP videos" });
+  }
+});
+
 router.get("/products/:slug", async (req, res) => {
   try {
     const product = await findListedProductByPath(req.params.slug);
